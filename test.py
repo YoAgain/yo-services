@@ -1,16 +1,19 @@
 """`python3 test.py`: every service, and that this test catches bad ones. (Some need Pillow.)"""
 import ast
 import base64
+import concurrent.futures
 import itertools
 import json
 import os
 import re
 import resource
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
 import threading
+import time
 import tomllib
 import unittest
 from pathlib import Path
@@ -296,6 +299,119 @@ class Services(unittest.TestCase):
         for path in SERVICES:
             text = path.read_text() + path.with_suffix(".toml").read_text()
             self.assertNotRegex(text, r"\b[0-9a-f]{32}\b|/home/|\b\d+\.\d+\.\d+\.\d+\b")
+
+
+class Runner:
+    """runner.py as systemd starts it: a listening socket as fd 3. Asked as the executor asks: a connection, the
+    event, the end of writing, the answer up to the end."""
+
+    def __init__(self, path, *more):
+        self.folder = tempfile.TemporaryDirectory()
+        self.socket = str(Path(self.folder.name) / "script.sock")
+        listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        listener.bind(self.socket)
+        listener.listen(64)
+        fd = listener.fileno()
+        self.process = subprocess.Popen(
+            [sys.executable, "-I", "-B", str(HERE / "runner.py"), str(path), *more], pass_fds=[fd],
+            preexec_fn=lambda: os.dup2(fd, 3), env={"LISTEN_FDS": "1"}, stderr=subprocess.DEVNULL)
+        listener.close()
+
+    def ask(self, event, end=True, timeout=30):
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as connection:
+            connection.settimeout(timeout)
+            connection.connect(self.socket)
+            said = b""
+            # A script need not read what it is asked: it may end before, and that is the end (as the executor sees).
+            try:
+                connection.sendall(json.dumps(event).encode() + b"\n")
+                if end:
+                    connection.shutdown(socket.SHUT_WR)
+            except (BrokenPipeError, ConnectionResetError):
+                pass
+            try:
+                while chunk := connection.recv(1 << 16):
+                    said += chunk
+            except ConnectionResetError:
+                pass
+            return said
+
+    def close(self):
+        self.process.terminate()
+        self.process.wait(10)
+        self.folder.cleanup()
+
+
+class TheRunner(unittest.TestCase):
+    """runner.py: the script loaded once, each event in a fork of it, as if started anew."""
+
+    def runner(self, path, *more):
+        runner = Runner(path, *more)
+        self.addCleanup(runner.close)
+        return runner
+
+    def script(self, code):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        path = Path(folder.name) / "x.py"
+        path.write_text(code)
+        return path
+
+    def test_every_service_answers_as_when_started_alone(self):
+        for path in SERVICES:
+            toml, runner = settings(path), self.runner(path)
+            with self.subTest(path.name):
+                for event in events(toml):
+                    answer = json.loads(runner.ask(event))
+                    for action in answer:
+                        check(action, event, toml, path.parent / "assets")
+                    if path.stem == "ping":
+                        self.assertEqual(answer, run(path, event))
+
+    def test_a_burst_of_100(self):
+        ping, yogpt = HERE / "yo/ping/ping.py", HERE / "yo/yogpt/yogpt.py"
+        runners = {path: self.runner(path) for path in (ping, yogpt)}
+        event = next(events(settings(ping)))
+        with concurrent.futures.ThreadPoolExecutor(17) as pool:
+            for path, runner in runners.items():
+                answers = [json.loads(a) for a in pool.map(lambda _: runner.ask(event), range(100))]
+                if path == ping:
+                    self.assertEqual(answers, [[{"send": event["kind"], "media": event["media"]}]] * 100)
+                else:
+                    # Every fork draws anew: not the same picture a hundred times.
+                    self.assertGreater(len({a[1]["file"] for a in answers}), 10)
+
+    def test_nothing_is_remembered_from_one_event_to_the_next(self):
+        runner = self.runner(self.script(
+            "import json, random, sys\nevent = json.load(sys.stdin)\n"
+            "random.seen = getattr(random, 'seen', 0) + 1\nprint(json.dumps([random.seen]))\n"))
+        self.assertEqual([json.loads(runner.ask({})) for _ in range(5)], [[1]] * 5)
+
+    def test_a_script_that_fails_fails_alone(self):
+        runner = self.runner(self.script(
+            "import json, sys\nevent = json.load(sys.stdin)\nif event['kind'] == 'crash':\n    1 / 0\n"
+            "if event['kind'] == 'exit':\n    print('[1]')\n    sys.exit(3)\nprint('[]')\n"))
+        self.assertEqual(runner.ask({"kind": "crash"}), b"")
+        self.assertEqual(runner.ask({"kind": "exit"}), b"[1]\n")
+        self.assertEqual(runner.ask({"kind": "yo"}), b"[]\n")
+
+    def test_a_fork_is_ended_in_time(self):
+        runner = self.runner(self.script(
+            "import json, sys\nevent = json.load(sys.stdin)\nx = 1\nwhile x:\n    x += 1\n"), "2")
+        start = time.monotonic()
+        self.assertEqual(runner.ask({}, end=False), b"")  # never told the end: ended after 2 s
+        self.assertLess(time.monotonic() - start, 5)
+        start = time.monotonic()
+        self.assertEqual(runner.ask({}), b"")  # endless: ended after 2 s, or 5 s of the processor
+        self.assertLess(time.monotonic() - start, 5)
+        self.assertIsNone(runner.process.poll())
+
+    def test_a_fork_takes_5_seconds_of_the_processor_at_most(self):
+        runner = self.runner(self.script("x = 1\nwhile x:\n    x += 1\n"), "60")
+        start = time.monotonic()
+        self.assertEqual(runner.ask({}), b"")
+        self.assertLess(time.monotonic() - start, 9)
+        self.assertIsNone(runner.process.poll())
 
 
 GOOD = (HERE / "yo/ping/ping.py").read_text()

@@ -11,8 +11,9 @@ Services you can [Yo](https://github.com/YoAgain/yo). PING and YoGPT run.
 
 ## How it works
 
-To the hub, a service is a user like any other. The server starts its script for each Yo; the script never sees who you
-are.
+To the hub, a service is a user like any other. The server runs its script for each Yo; the script never sees who you
+are. [runner.py](runner.py) keeps one process per service, the script read and its modules imported once, and runs it
+for each Yo in a fork of that: anew every time, without waiting for Python to start.
 
 ```text
                 Your phone
