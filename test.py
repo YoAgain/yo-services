@@ -512,5 +512,54 @@ class ThisTest(unittest.TestCase):
                 prove(self.make(GOOD, TOML.replace(old, new, 1)))
 
 
+class OnTheMesh(unittest.TestCase):
+    """oy_service.py, as Oy starts it on a node (Oy spec 4.5): the runner on a socket of its own and the executor, here
+    a stand-in that asks PING once, as the executor does, and ends."""
+
+    def test_the_launcher_starts_runner_and_executor_and_ends_with_them(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        state = Path(folder.name)
+        executor = state / "executor"
+        executor.write_text(f"""#!{sys.executable}
+import json, os, socket, sys, time
+for _ in range(100):
+    try:
+        connection = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        connection.connect(os.environ["SCRIPT_SOCKET"])
+        break
+    except OSError:
+        time.sleep(0.05)
+event = {{"name": "PING", "trigger": "yo", "kind": "yo", "media": None, "group": False, "remembered": False, "now": 1}}
+connection.sendall(json.dumps(event).encode() + b"\\n")
+connection.shutdown(socket.SHUT_WR)
+said = b""
+while chunk := connection.recv(65536):
+    said += chunk
+seen = {{"answer": json.loads(said), "service": sys.argv[1], "state": os.environ["YO_STATE"],
+         "db": os.environ["SERVICES_DB"], "hub": os.environ["YO_HUB"]}}
+(open(os.environ["OY_SVC_STATE"] + "/seen.json", "w")).write(json.dumps(seen))
+sys.exit(7)
+""")
+        executor.chmod(0o755)
+        env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "OY_SVC_STATE": str(state), "OY_SVC_HUB": "http://hub",
+               "YO_SERVICES_BIN": str(executor)}
+        done = subprocess.run([sys.executable, str(HERE / "oy_service.py"), "yo/ping"], env=env, timeout=60)
+        self.assertEqual(done.returncode, 7, "the executor's exit code")
+        seen = json.loads((state / "seen.json").read_text())
+        self.assertEqual(seen["answer"], [{"send": "yo", "media": None}])
+        self.assertEqual(seen["service"], str(HERE / "yo/ping"))
+        self.assertEqual((seen["state"], seen["db"], seen["hub"]),
+                         (str(state / "account"), str(state / "book.sqlite"), "http://hub"))
+
+    def test_only_a_service_of_the_checkout(self):
+        for bad in ["../elsewhere/yo/ping", "/etc", "yo", "runner.py"]:
+            with self.subTest(bad):
+                done = subprocess.run([sys.executable, str(HERE / "oy_service.py"), bad], capture_output=True,
+                                      env={"OY_SVC_STATE": "/nonexistent"}, timeout=30)
+                self.assertNotEqual(done.returncode, 0)
+                self.assertIn(b"not a service of this checkout", done.stderr)
+
+
 if __name__ == "__main__":
     unittest.main()

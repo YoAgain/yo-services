@@ -34,18 +34,33 @@ for each Yo in a fork of that: anew every time, without waiting for Python to st
 
 ## How services run on the mesh
 
-Planned ([Oy #1](https://github.com/chriopter/Oy/issues/1), [spec](https://github.com/chriopter/Oy/blob/main/protocol/SPEC.md#45-services)). Every Oy node runs its own copy of every
-service: the same account, each copy a linked device of its own with its own keys, nothing copied between nodes. Every
-copy gets every Yo; the copy on the node where the Yo came in answers, another one only if that node has not claimed
-it within 3 s. The claim is one write the whole mesh sees, so each Yo is answered once.
+Every Oy node runs its own copy of every service ([Oy #1](https://github.com/chriopter/Oy/issues/1),
+[spec](https://github.com/chriopter/Oy/blob/main/protocol/SPEC.md#45-services)): the same account, each copy a linked device of its own, nothing copied between nodes. Every copy gets
+every Yo; one claims it before it answers. The claim is one write the whole mesh sees, so no Yo is answered twice, and
+a copy that dies before it answered hands the Yo to another after 30 s. One that dies between its claim's end and the
+answer loses that answer (the price of never answering twice).
 
-- Oy starts and restarts the copies itself, from a table the nodes share: `oy service add ping` starts PING on every
-  node, `remove` stops it.
-- The table holds names and arguments, never commands. A node runs only what its operator pinned:
-  `NAME.oy-service.toml` names the program in this repository, its commit, the app and the arguments allowed.
-  Updating a service is a new commit in that pin, node by node.
-- A script changes nothing: the executor asks Oy (`OY_SVC_SOCKET`) before it answers, and without Oy runs as before.
-- Not yet: a service that remembers people across Yos (reminders, connections) stays on one node.
+- Oy starts the copies itself from a table the nodes share: `oy service add ping yo yo/ping` starts PING on every node
+  that pins it, `remove` stops it. A copy without an account links itself through its node.
+- A node runs only what its operator pinned: `NAME.oy-service.toml` names the program in this repository
+  ([oy_service.py](oy_service.py), which starts the script's runner and Yo's executor, the two processes systemd starts
+  without the mesh, but without systemd's sandbox: under Oy both run as Oy's user),
+  its commit, the app and the arguments allowed. The table holds names and arguments, never commands. Updating a
+  service is a new commit in that pin, node by node.
+
+  ```toml
+  [services.ping]
+  app     = "yo"
+  program = "oy_service.py"
+  args    = [["yo/ping"]]
+  commit  = "COMMIT OF THIS CHECKOUT"
+  ```
+
+- Secrets (an API key): `oy service secret set yogpt NAME`, the value on stdin; every copy gets it as an environment
+  variable.
+- A script changes nothing: Yo's executor claims each Yo before it answers, and without Oy runs as before.
+- Not yet on the mesh: what the executor remembers (reminders, connections of a bridge) is still each node's own; a
+  service with `cron` or a `[bridge]` stays pinned on one node until it keeps that in Oy's shared state.
 
 ## Build one
 
