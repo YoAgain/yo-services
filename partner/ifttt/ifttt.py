@@ -31,7 +31,7 @@ def refuse(code, why, **more):
 
 def called(event):
     """IFTTT calls us."""
-    call = event["method"] + " " + event["path"].removeprefix("v1/")
+    call = event["method"] + " " + event["path"].removeprefix("ifttt/v1/")
     if call in ("GET status", "POST test/setup"):               # with IFTTT's own key, not a user's
         if not event["keyed"]:
             return refuse(401, "No service key")

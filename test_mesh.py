@@ -206,7 +206,7 @@ def test_yo_services_on_a_mesh():
         m.kill(1)
         deadline = time.monotonic() + 60
         while True:
-            request = urllib.request.Request(m.local.url(m.node(3)) + "/v1/svc/ifttt/hook/v1/status",
+            request = urllib.request.Request(m.local.url(m.node(3)) + "/v1/svc/ifttt/hook/ifttt/v1/status",
                                              headers={"IFTTT-Service-Key": KEY})
             try:
                 with urllib.request.urlopen(request, timeout=30) as answer:
@@ -215,7 +215,7 @@ def test_yo_services_on_a_mesh():
             except urllib.error.HTTPError as refused:
                 assert refused.code == 503 and time.monotonic() < deadline, refused.read()
                 time.sleep(1)
-        wrong = urllib.request.Request(m.local.url(m.node(2)) + "/v1/svc/ifttt/hook/v1/status",
+        wrong = urllib.request.Request(m.local.url(m.node(2)) + "/v1/svc/ifttt/hook/ifttt/v1/status",
                                        headers={"IFTTT-Service-Key": "not-the-key-at-all"})
         with pytest.raises(urllib.error.HTTPError) as refused:
             urllib.request.urlopen(wrong, timeout=30)
