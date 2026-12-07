@@ -1,6 +1,6 @@
 """PING, YoGPT, IFTTT and a reminder service on an Oy mesh of three nodes on this machine, as Oy runs them (Oy spec
-4.5): each node an `oy` of the local mesh (Oy's oy-deploy local), each service from the pins in oy/ as transient units
-of this user's systemd, the real `yo` CLI as the account of each instance and of the person who Yos them.
+4.5): each node an `oy` of the local mesh (Oy's oy-deploy local), every service started the same way by the node's
+runner in this user's systemd, the real `yo` CLI as the account of each instance and of the person who Yos them.
 
 Needs OY_DIR (an Oy checkout), OY_BIN, YO_BIN and YO_SERVICES_BIN (built from Yo with --features oy-inbox), a user
 systemd; else skipped. `python3 -m pytest test_mesh.py` (about 5 minutes)."""
@@ -12,7 +12,6 @@ import sqlite3
 import subprocess
 import sys
 import time
-import tomllib
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -40,19 +39,19 @@ def toml_value(value) -> str:
     return json.dumps(value)
 
 
-def pin(name: str, folder: str, network: str) -> str:
-    """The pin of oy/, as it ships, its programs this machine's."""
-    shipped = tomllib.loads((HERE / "oy" / "ping.oy-service.toml").read_text())["services"]["ping"]
-    out = [f"[services.{name}]", 'app = "yo"', f'commit = "{COMMIT[:7]}"',
-           f"args = [{toml_value([folder, folder.split('/')[-1]])}]"]
-    for proc, p in shipped["process"].items():
-        p = dict(p)
-        if proc == "main":
-            p["program"] = os.environ["YO_SERVICES_BIN"]
-            p["network"] = network
-            p["env"] = {**p["env"], "YO_BIN": os.environ["YO_BIN"]}
-            p["properties"] = [f"BindReadOnlyPaths={os.environ['YO_BIN']}"]
-        out.append(f"\n[services.{name}.process.{proc}]")
+def pins(services: dict[str, str]) -> str:
+    """The pins file as oy-deploy writes it from the operator's [services] (Oy spec 4.5): every service started the
+    same way, the script's runner and Yo's executor, its programs this machine's."""
+    start = {
+        "script": {"program": "/usr/bin/python3", "argv": ["-I", "-B", "{checkout}/runner.py",
+                                                            "{checkout}/{dir}/{name}.py"], "listen": True},
+        "main": {"program": os.environ["YO_SERVICES_BIN"], "argv": ["{checkout}/{dir}"],
+                 "env": {"YO_BIN": os.environ["YO_BIN"], "SCRIPT_SOCKET": "{runtime}/script.sock",
+                         "YO_STATE": "{state}/account", "SERVICES_DB": "{state}/book.sqlite"}},
+    }
+    out = ['app = "yo"', f'commit = "{COMMIT[:7]}"', f"services = {toml_value(services)}"]
+    for proc, p in start.items():
+        out.append(f"\n[process.{proc}]")
         out += [f"{k} = {toml_value(v)}" for k, v in p.items()]
     return "\n".join(out) + "\n"
 
@@ -147,23 +146,22 @@ def test_yo_services_on_a_mesh():
         (checkout / "yo" / "later" / "later.py").write_text(LATER)
         (checkout / "yo" / "later" / "later.toml").write_text(
             'names = ["LATER"]\nabout = "A Yo a minute later."\ntriggers = ["yo", "cron"]\n')
-        services = {"ping": ("yo/ping", "localhost", "PING"), "yogpt": ("yo/yogpt", "localhost", "YoGPT"),
-                    "later": ("yo/later", "localhost", "LATER"), "ifttt": ("partner/ifttt", "any", "IFTTT")}
+        services = {"ping": ("yo/ping", "PING"), "yogpt": ("yo/yogpt", "YoGPT"),
+                    "later": ("yo/later", "LATER"), "ifttt": ("partner/ifttt", "IFTTT")}
         for i in (1, 2, 3):
-            for name, (folder, network, _) in services.items():
-                (m.dir(i) / f"{name}.oy-service.toml").write_text(pin(name, folder, network))
+            (m.dir(i) / "services.toml").write_text(pins({name: folder for name, (folder, _) in services.items()}))
         m.local.down(purge=False)
         m.local.up()  # pins, the app yo and the OHTTP key are read at start
         # Each service's account, made by hand on hub-1 (the first instance); the others link themselves.
-        for name, (_, _, account) in services.items():
+        for name, (_, account) in services.items():
             state = d1 / "services" / name / "account"
             state.mkdir(parents=True)
             assert "user" in m.yo(state, 1, "register", account), account
-        for name, (folder, _, _) in services.items():
+        for name in services:
             for key, value in {**m.pins, **({"SERVICES_KEY": KEY, "SERVICES_CLIENT_SECRET": SECRET}
                                             if name == "ifttt" else {})}.items():
                 m.oy(1, "service", "secret", "set", name, key, stdin=value + "\n")
-            assert "ok" in m.oy(1, "service", "add", name, "yo", folder, folder.split("/")[-1])
+            assert "ok" in m.oy(1, "service", "add", name, "yo")
         deadline = time.monotonic() + 240
         while time.monotonic() < deadline:
             listed = json.loads(m.oy(1, "service", "list"))["services"]
@@ -176,7 +174,7 @@ def test_yo_services_on_a_mesh():
         alice = m.root / "alice"
         alice.mkdir()
         assert "user" in m.yo(alice, 2, "register", "alice_tester", "--human")
-        who = {account: m.yo(alice, 2, "whois", account)["user"] for _, _, account in services.values()}
+        who = {account: m.yo(alice, 2, "whois", account)["user"] for _, account in services.values()}
 
         # PING: a Yo back, once, from the node it came in at (alice's, hub-2).
         m.yo(alice, 2, "PING")

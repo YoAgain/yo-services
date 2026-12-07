@@ -34,23 +34,24 @@ for each Yo in a fork of that: anew every time, without waiting for Python to st
 
 ## How services run on the mesh
 
-Every Oy node runs its own copy of every service ([Oy #1](https://github.com/chriopter/Oy/issues/1),
-[spec](https://github.com/chriopter/Oy/blob/main/protocol/SPEC.md#45-services)): the same account, each copy a linked device of its own. Every copy gets every Yo; the one on the node
-the Yo came in at claims it first, another only 3 s later. The claim is one write the whole mesh sees, so no Yo is
-answered twice, and a copy that dies before it answered hands the Yo to another after 30 s. One that dies between its
-claim's end and the answer loses that answer (the price of never answering twice).
+Every Oy node runs its own copy of every service, and the node a Yo arrives at answers it, never twice. What a service
+remembers (connections, reminders, web calls of a bridge) is shared by the whole mesh. Every service runs the same way,
+in one sandbox with the same limits: a service is just its folder here. Details: [Oy spec §4.5](https://github.com/chriopter/Oy/blob/main/protocol/SPEC.md#45-services)
+and [YoAgain/yo#37](https://github.com/YoAgain/yo/issues/37).
 
-- What a service remembers is the mesh's, not a node's: who is connected to a bridge, its requests to connect, what a
-  connected user sent, and reminders (Oy's timers: one fires once, on any node, also when the node that set it is gone).
-- The other side of a bridge (IFTTT) calls `/v1/svc/NAME/hook/…` at any node, not the entrance: what the entrance
-  handed on, Oy hands on. The entrance keeps only the catalog. (Behind the proxy, `api.justyo.app/NAME/…` maps there.)
-- Oy starts the copies from the pins in [oy/](oy): the script's runner and Yo's executor, as processes of the node's
-  one sandboxed runner (a systemd unit, user `oy-svc`), each in a cgroup of its own with its limits, so one cannot
-  starve another. All services of a node share that sandbox (user, network, files): fine, it is all our own code.
-  `oy service add ping yo yo/ping ping` starts PING on every node that pins it. The table holds names and arguments,
-  never commands; updating a service is a new commit in its pins, node by node.
-- Secrets (`YO_HUB_KEYS`, an API key, a bridge's `SERVICES_KEY`): `oy service secret set ping NAME`, the value on stdin.
+<details>
+<summary>More</summary>
+
+- Each copy is a linked device of the service's account. The copy on the node the Yo came in at claims it first,
+  another only 3 s later; one that dies before it answered hands the Yo on after 30 s.
+- Reminders are Oy's timers: one fires once, on any node. A bridge's other side (IFTTT) calls `/v1/svc/NAME/hook/…` at
+  any node.
+- The operator's config names each service and its folder, and how every service starts (this repo's
+  [runner.py](runner.py) for the script, Yo's executor beside it). `oy service add ping yo` starts PING everywhere;
+  secrets with `oy service secret set ping NAME`, the value on stdin.
 - [test_mesh.py](test_mesh.py) runs PING, YoGPT, IFTTT and a reminder on three nodes with the real `yo`.
+
+</details>
 
 ## Build one
 
