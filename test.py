@@ -238,7 +238,9 @@ class Services(unittest.TestCase):
 
     def test_nothing_else_lies_around(self):
         folders = {path.parent for path in SERVICES}
-        for folder in [HERE / "template", *(f for f in HERE.glob("*/*") if f.is_dir() and not f.parts[-2].startswith("."))]:
+        # executor/: the program that runs them, not a service.
+        services = (f for f in HERE.glob("*/*") if f.is_dir() and not f.parts[-2].startswith(".") and f.parts[-2] != "executor")
+        for folder in [HERE / "template", *services]:
             with self.subTest(folder.name):
                 self.assertIn(folder, folders)
                 names = {f.name for f in folder.iterdir()} - {"assets", "README.md", "logo.png", "flow.png"}
@@ -258,7 +260,7 @@ class Services(unittest.TestCase):
 
         def ask(call, **more):
             method, path = call.split(" ")
-            event = {**base, "method": method, "path": "v1/" + path, **more}
+            event = {**base, "method": method, "path": "ifttt/v1/" + path, **more}
             answer = run(ifttt, event)
             for action in answer:
                 check(action, event, toml, ifttt.parent)
