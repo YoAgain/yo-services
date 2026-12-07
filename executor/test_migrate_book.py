@@ -137,53 +137,54 @@ class Migrate(unittest.TestCase):
     def test_what_the_mesh_book_reads_and_nothing_else(self):
         book(self.db, schema(), ROWS)
         code, lines = self.run_it("--socket", str(self.oy.server_address))
-        self.assertEqual(code, 0)
-        self.assertEqual(set(self.oy.state), {"salt", "conn:anna", "key:aa", "kept:anna", "rem:dora"})
+        self.assertEqual(code, 2, "dora's reminder waits: the old executor sends it first")
+        self.assertEqual(set(self.oy.state), {"salt", "conn:anna", "key:aa", "kept:anna"})
         self.assertEqual(self.value("salt"), "0102")
         self.assertEqual(self.value("conn:anna"), {"key": "aa", "out": "OUT-A"})
         self.assertEqual(self.value("key:aa"), "anna")
         kept = self.value("kept:anna")
         self.assertEqual([k["kind"] for k in kept], ["photo", "yo"], "newest first, the too old one left")
         self.assertTrue(all(isinstance(k["id"], str) and isinstance(k["at"], int) for k in kept))
-        self.assertEqual(self.value("rem:dora"), NOW + 600)
-        self.assertEqual(self.oy.timers, {"remind:dora": {"due": (NOW + 600) * 1000, "data": "dora"}})
+        self.assertEqual((self.oy.timers, self.oy.timer_puts), ({}, 0), "no timer is ever set")
         summary = lines[-1]
-        self.assertEqual((summary["connections"], summary["kept"], summary["reminders"], summary["requests_left"],
+        self.assertEqual((summary["connections"], summary["kept"], summary["reminders_waiting"], summary["requests_left"],
                           summary["traffic_rows_left"], summary["conflicts"]), (1, 2, 1, 1, 7, 0))
         self.assertNotIn("anna", json.dumps(lines[:-1]), "no user in what it prints")
-        # Again: nothing changes, nothing is a conflict, and the timer (its occurrence) is not set anew.
-        puts, timer_puts = self.oy.puts, self.oy.timer_puts
+        # Again, once dora's reminder was sent: nothing changes, nothing is a conflict.
+        sqlite3.connect(self.db, isolation_level=None).execute("UPDATE services_yos SET cron_done = 1 WHERE user = 'dora'")
+        puts = self.oy.puts
         code, lines = self.run_it("--socket", str(self.oy.server_address))
-        self.assertEqual((code, self.oy.puts, self.oy.timer_puts), (0, puts, timer_puts))
-        self.assertTrue(all(l["done"] in ("same", "left") for l in lines[:-1]))
+        self.assertEqual((code, self.oy.puts), (0, puts))
+        self.assertTrue(all(l["done"] == "same" for l in lines[:-1]))
         self.assertEqual(sqlite3.connect(self.db).execute("SELECT count(*) FROM services_yos").fetchone()[0], 8)
 
     def test_a_row_of_the_mesh_is_never_overwritten(self):
         book(self.db, schema(), ROWS)
         self.oy.state["conn:anna"] = (json.dumps({"key": "cc", "out": "NEWER"}), 3)
-        self.oy.state["rem:dora"] = (json.dumps(NOW + 9999), 1)
+        self.oy.state["salt"] = (json.dumps("ffff"), 1)
+        sqlite3.connect(self.db, isolation_level=None).execute("UPDATE services_yos SET cron_done = 1 WHERE user = 'dora'")
         code, lines = self.run_it("--socket", str(self.oy.server_address))
         self.assertEqual(code, 1)
         self.assertEqual(self.value("conn:anna"), {"key": "cc", "out": "NEWER"})
-        self.assertEqual(self.value("rem:dora"), NOW + 9999)
-        self.assertNotIn("remind:dora", self.oy.timers, "the executor's own reminder stays")
+        self.assertEqual(self.value("salt"), "ffff")
+        self.assertNotIn("key:aa", self.oy.state, "no index of a connection the mesh has otherwise")
         self.assertEqual(lines[-1]["conflicts"], 2)
 
     def test_what_the_mesh_deleted_since_stays_deleted(self):
         book(self.db, schema(), ROWS)
         self.oy.state["conn:anna"] = (None, 2)  # connected once, disconnected since
-        self.oy.state["rem:dora"] = (None, 2)  # reminded once, sent since
+        self.oy.state["salt"] = (None, 2)
+        sqlite3.connect(self.db, isolation_level=None).execute("UPDATE services_yos SET cron_done = 1 WHERE user = 'dora'")
         code, lines = self.run_it("--socket", str(self.oy.server_address))
         self.assertEqual((code, lines[-1]["conflicts"]), (1, 2))
-        self.assertEqual((self.oy.state["conn:anna"], self.oy.state["rem:dora"]), ((None, 2), (None, 2)))
-        self.assertEqual(self.oy.timers, {})
+        self.assertEqual((self.oy.state["conn:anna"], self.oy.state["salt"]), ((None, 2), (None, 2)))
         self.assertNotIn("key:aa", self.oy.state, "no index of a connection that is gone")
         self.assertNotIn("kept:anna", self.oy.state)
 
     def test_dry_run_writes_nothing_and_the_old_schema_has_nothing_to_take(self):
         book(self.db, schema(), ROWS)
         code, lines = self.run_it()
-        self.assertEqual((code, self.oy.puts, self.oy.timers), (0, 0, {}))
+        self.assertEqual((code, self.oy.puts, self.oy.timers), (2, 0, {}))
         self.assertTrue(all(l["done"] == "would write" for l in lines[:-1]) and not lines[-1]["written"])
         os.unlink(self.db)
         book(self.db, OLD, [f"INSERT INTO services_yos (bot, way, at) VALUES ('YoGPT', 'received', {NOW})"])

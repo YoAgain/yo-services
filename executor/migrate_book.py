@@ -1,7 +1,10 @@
-"""One service's book from SQLite (the executor before Oy ran it) into the mesh's shared state and timers, as the
-executor keeps them there (src/book.rs, mesh_book): its salt, who is connected, what connected users sent, the
-reminders that wait. Requests to connect last minutes and are not taken; the anonymous traffic (a row per Yo, no user)
-stays in the SQLite file.
+"""One service's book from SQLite (the executor before Oy ran it) into the mesh's shared state, as the
+executor keeps them there (src/book.rs, mesh_book): its salt, who is connected, what connected users sent. Requests to
+connect last minutes and are not taken; the anonymous traffic (a row per Yo, no user) stays in the SQLite file.
+
+Reminders are not moved: Oy has no timer that is set only if absent, so a move could end a claim of the executor's
+own. Waiting ones are counted, and the run ends with 2: the old executor keeps running until it has sent them (each
+within a day), then this is run again and the service switched.
 
   python3 -I migrate_book.py BOOK BOT                  what would be written (nothing is)
   python3 -I migrate_book.py BOOK BOT --socket SOCKET  written through that instance's Oy socket (OY_SVC_SOCKET)
@@ -34,11 +37,11 @@ def columns(db: sqlite3.Connection, table: str) -> set[str]:
 
 
 def plan(path: str, bot: str, now: int) -> tuple[list[tuple[str, str, object]], dict]:
-    """The writes: ("state", KEY, VALUE) and ("timer", ID, {"due": MS, "data": USER}); and what was counted."""
+    """The writes, ("state", KEY, VALUE), and what was counted."""
     db = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
     have = tables(db)
     writes: list[tuple[str, str, object]] = []
-    counts = {"salt": 0, "connections": 0, "kept": 0, "reminders": 0, "requests_left": 0, "traffic_rows_left": 0}
+    counts = {"salt": 0, "connections": 0, "kept": 0, "reminders_waiting": 0, "requests_left": 0, "traffic_rows_left": 0}
     if "services_salts" in have:
         for (salt,) in db.execute("SELECT salt FROM services_salts WHERE bot = ?", (bot,)):
             writes.append(("state", "salt", salt.hex()))
@@ -70,9 +73,7 @@ def plan(path: str, bot: str, now: int) -> tuple[list[tuple[str, str, object]], 
                 "SELECT user, max(cron_due) FROM services_yos WHERE bot = ? AND user IS NOT NULL"
                 " AND cron_due IS NOT NULL AND cron_done IS NULL AND cron_due > ? GROUP BY user ORDER BY user",
                 (bot, now - TOO_LATE_S)):
-            writes.append(("state", f"rem:{user}", due))
-            writes.append(("timer", f"remind:{user}", {"due": due * 1000, "data": user}))
-            counts["reminders"] += 1
+            counts["reminders_waiting"] += 1
         counts["traffic_rows_left"] = db.execute(
             "SELECT count(*) FROM services_yos WHERE bot = ?", (bot,)).fetchone()[0]
     db.close()
@@ -127,13 +128,6 @@ class Oy:
             if status != 409:
                 raise SystemExit(f"state {key}: refused ({status})")
 
-    def timer(self, ident: str, body: dict) -> str:
-        status, _ = self.ask("PUT", f"/timers/{ident}", body)
-        if status not in (200, 204):
-            raise SystemExit(f"timer {ident}: refused ({status})")
-        return "written"
-
-
 def shown(key: str) -> str:
     """A key without its user: the part after ':' as a short hash."""
     kind, _, rest = key.partition(":")
@@ -151,37 +145,24 @@ def main(argv: list[str] | None = None) -> int:
     writes, counts = plan(a.book, a.bot, now)
     oy = Oy(a.socket) if a.socket else None
     others = 0
-    written: set[str] = set()
     kept_conn: set[str] = set()
-    # Reminders' timers after their markers; the index of a key after its connection (as the executor writes them).
+    # The index of a key and what was kept after their connection (as the executor writes them).
     for kind, key, value in writes:
         if oy is None:
             done = "would write"
-        elif kind == "state" and key.startswith(("key:", "kept:")) and f"conn:{value if key.startswith('key:') else key[5:]}" not in kept_conn:
-            # An index or what was kept, only of a connection the mesh has as this book has it.
+        elif key.startswith(("key:", "kept:")) and f"conn:{value if key.startswith('key:') else key[5:]}" not in kept_conn:
+            # Only of a connection the mesh has as this book has it.
             done = "left"
-        elif kind == "state":
+        else:
             done = oy.put_if_absent(key, value)
-            if done == "written":
-                written.add(key)
             if key.startswith("conn:") and done in ("written", "same"):
                 kept_conn.add(key)
-        else:
-            # A timer only for a marker this run wrote itself (from never written): a timer of an earlier run, or the
-            # executor's own, is never replaced (a new occurrence would end a claim of it).
-            marker_key = key.replace("remind:", "rem:", 1)
-            done = oy.timer(key, value) if marker_key in written else "left"
-            # The executor may have set a reminder of its own between the marker and this timer: then its due wins.
-            marker, _ = oy.state(marker_key)
-            if done == "written" and marker != value["due"] // 1000:
-                if isinstance(marker, int):
-                    oy.timer(key, {"due": marker * 1000, "data": value["data"]})
-                else:
-                    oy.ask("DELETE", f"/timers/{key}")
-                done = "other"
         others += done == "other"
         print(json.dumps({"kind": kind, "key": shown(key), "done": done}))
     print(json.dumps({"bot": a.bot, "written": oy is not None, **counts, "conflicts": others}))
+    if counts["reminders_waiting"]:
+        print("reminders wait: keep the old executor until they are sent, then run this again", file=sys.stderr)
+        return 2
     return 1 if others else 0
 
 
