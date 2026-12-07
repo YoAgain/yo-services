@@ -448,8 +448,12 @@ impl Executor {
             "keyed": false,
         });
         if let (Some(call), Some(partner)) = (&job.call, &self.partner) {
-            let setup =
-                call.keyed && out.is_none() && (call.method.as_str(), call.path.as_str()) == ("POST", "v1/test/setup");
+            // As IFTTT calls it, below its API URL prefix (`…/v1/svc/NAME/hook`): `/ifttt/v1/test/setup`.
+            // Only a call for nobody: one with a user's key never gets the test account's, whatever its connection.
+            let setup = call.keyed
+                && job.user.is_empty()
+                && out.is_none()
+                && (call.method.as_str(), call.path.as_str()) == ("POST", "ifttt/v1/test/setup");
             let connected = out.is_some() && partner.test_out(&job.user).is_none();
             let yos = if connected { self.book.kept(&job.user, job.at).unwrap_or_default() } else { Vec::new() };
             event["id"] = json!(call.id);
