@@ -49,7 +49,9 @@ and [YoAgain/yo#37](https://github.com/YoAgain/yo/issues/37).
 - The operator's config names each service and its folder, and how every service starts (this repo's
   [runner.py](runner.py) for the script, the [executor](executor) beside it). `oy service add ping yo` starts PING everywhere;
   secrets with `oy service secret set ping NAME`, the value on stdin.
-- [test_mesh.py](test_mesh.py) runs PING, YoGPT, IFTTT and a reminder on three nodes with the real `yo`.
+- [test_mesh.py](test_mesh.py) runs PING, YoGPT, IFTTT and a reminder on three nodes with the real `yo`; IFTTT end to
+  end, each call as IFTTT's Service API and endpoint tests make it, at another node: connect, Yo me, a photo, You Yo
+  IFTTT, reconnect, a node down, disconnect from the app.
 
 </details>
 

@@ -353,6 +353,51 @@ fn basic(value: &str) -> Option<(String, String)> {
 mod tests {
     use super::*;
 
+    /// A call out (IFTTT's realtime notification) carries the partner's own key in its header and the script's body.
+    #[test]
+    fn a_call_out_carries_the_key_and_the_body() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/v1/notifications", listener.local_addr().unwrap());
+        let asked = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+            let mut got = Vec::new();
+            let mut buf = [0u8; 4096];
+            // Until the head and as much body as it says.
+            loop {
+                let n = stream.read(&mut buf).unwrap();
+                got.extend_from_slice(&buf[..n]);
+                let text = String::from_utf8_lossy(&got).to_lowercase();
+                if let Some((head, body)) = text.split_once("\r\n\r\n") {
+                    let length = head.lines().find_map(|l| l.strip_prefix("content-length: ")?.parse().ok());
+                    if n == 0 || body.len() >= length.unwrap_or(0) {
+                        break;
+                    }
+                }
+            }
+            stream.write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 0\r\n\r\n").unwrap();
+            String::from_utf8(got).unwrap()
+        });
+        let partner = Partner {
+            header: "ifttt-service-key".into(),
+            return_url: "https://ifttt.com/channels/yo/authorize".into(),
+            key: "the-partners-own-key".into(),
+            client_id: "ifttt".into(),
+            client_secret: "the-clients-own-secret".into(),
+            test: None,
+            client: Partner::client().unwrap(),
+        };
+        let body = json!({ "data": [{ "user_id": "OUT" }] });
+        assert!(partner.call(&url, &body));
+        let asked = asked.join().unwrap();
+        let (head, sent) = asked.split_once("\r\n\r\n").unwrap();
+        let head = head.to_lowercase();
+        assert!(head.starts_with("post /v1/notifications http/1.1"), "{head}");
+        assert!(head.contains("\r\nifttt-service-key: the-partners-own-key"), "{head}");
+        assert!(head.contains("\r\ncontent-type: application/json"), "{head}");
+        assert_eq!(serde_json::from_str::<Value>(sent).unwrap(), body);
+    }
+
     #[test]
     fn a_client_says_who_it_is_in_a_header() {
         let of = |text: &str| basic(&format!("basic {}", STANDARD.encode(text)));
