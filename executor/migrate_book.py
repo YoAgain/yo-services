@@ -3,8 +3,8 @@ executor keeps them there (src/book.rs, mesh_book): its salt, who is connected, 
 connect last minutes and are not taken; the anonymous traffic (a row per Yo, no user) stays in the SQLite file.
 
 Reminders are not moved: Oy has no timer that is set only if absent, so a move could end a claim of the executor's
-own. Waiting ones are counted, and the run ends with 2: the old executor keeps running until it has sent them (each
-within a day), then this is run again and the service switched.
+own. While one waits nothing is written and the run ends with 2: the old executor keeps running until it has sent
+them (each within a day). Then stop the old executor (its book changes no more), run this, and switch the service.
 
   python3 -I migrate_book.py BOOK BOT                  what would be written (nothing is)
   python3 -I migrate_book.py BOOK BOT --socket SOCKET  written through that instance's Oy socket (OY_SVC_SOCKET)
@@ -49,7 +49,7 @@ def plan(path: str, bot: str, now: int) -> tuple[list[tuple[str, str, object]], 
     connected = set()
     if "services_secrets" in have:
         for user, key, out in db.execute(
-                "SELECT user, key, out FROM services_secrets WHERE bot = ? ORDER BY user", (bot,)):
+                "SELECT user, key, out FROM services_secrets WHERE bot = ? AND key IS NOT NULL AND out IS NOT NULL ORDER BY user", (bot,)):
             writes.append(("state", f"conn:{user}", {"key": key.hex(), "out": out}))
             writes.append(("state", f"key:{key.hex()}", user))
             connected.add(user)
@@ -144,6 +144,9 @@ def main(argv: list[str] | None = None) -> int:
     now = a.now if a.now is not None else int(time.time())
     writes, counts = plan(a.book, a.bot, now)
     oy = Oy(a.socket) if a.socket else None
+    if counts["reminders_waiting"]:
+        # Nothing before they are sent: the old executor still runs and may change what would be taken.
+        oy = None
     others = 0
     kept_conn: set[str] = set()
     # The index of a key and what was kept after their connection (as the executor writes them).

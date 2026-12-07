@@ -137,7 +137,11 @@ class Migrate(unittest.TestCase):
     def test_what_the_mesh_book_reads_and_nothing_else(self):
         book(self.db, schema(), ROWS)
         code, lines = self.run_it("--socket", str(self.oy.server_address))
-        self.assertEqual(code, 2, "dora's reminder waits: the old executor sends it first")
+        self.assertEqual((code, self.oy.puts), (2, 0), "dora's reminder waits: nothing is written before it is sent")
+        self.assertFalse(lines[-1]["written"])
+        sqlite3.connect(self.db, isolation_level=None).execute("UPDATE services_yos SET cron_done = 1 WHERE user = 'dora'")
+        code, lines = self.run_it("--socket", str(self.oy.server_address))
+        self.assertEqual(code, 0)
         self.assertEqual(set(self.oy.state), {"salt", "conn:anna", "key:aa", "kept:anna"})
         self.assertEqual(self.value("salt"), "0102")
         self.assertEqual(self.value("conn:anna"), {"key": "aa", "out": "OUT-A"})
@@ -148,10 +152,9 @@ class Migrate(unittest.TestCase):
         self.assertEqual((self.oy.timers, self.oy.timer_puts), ({}, 0), "no timer is ever set")
         summary = lines[-1]
         self.assertEqual((summary["connections"], summary["kept"], summary["reminders_waiting"], summary["requests_left"],
-                          summary["traffic_rows_left"], summary["conflicts"]), (1, 2, 1, 1, 7, 0))
+                          summary["traffic_rows_left"], summary["conflicts"]), (1, 2, 0, 1, 7, 0))
         self.assertNotIn("anna", json.dumps(lines[:-1]), "no user in what it prints")
-        # Again, once dora's reminder was sent: nothing changes, nothing is a conflict.
-        sqlite3.connect(self.db, isolation_level=None).execute("UPDATE services_yos SET cron_done = 1 WHERE user = 'dora'")
+        # Again: nothing changes, nothing is a conflict.
         puts = self.oy.puts
         code, lines = self.run_it("--socket", str(self.oy.server_address))
         self.assertEqual((code, self.oy.puts), (0, puts))
@@ -191,6 +194,17 @@ class Migrate(unittest.TestCase):
         code, lines = self.run_it("--socket", str(self.oy.server_address))
         self.assertEqual((code, len(lines), self.oy.puts), (0, 1, 0))
         self.assertEqual(lines[0]["traffic_rows_left"], 1)
+
+    def test_a_legacy_connection_table_with_pending_rows(self):
+        """services_secrets of before (src/book.rs, a_book_of_before_is_taken_over): a pending row has no key."""
+        book(self.db, OLD + """;
+            CREATE TABLE services_secrets (bot TEXT NOT NULL, user TEXT NOT NULL, code BLOB, code_at INTEGER,
+            key BLOB UNIQUE, out TEXT, PRIMARY KEY (bot, user)) STRICT;
+            INSERT INTO services_secrets VALUES ('YoGPT', 'a', NULL, NULL, x'0a', 'o'), ('YoGPT', 'b', x'01', 1, NULL, NULL);""",
+             [])
+        code, lines = self.run_it("--socket", str(self.oy.server_address))
+        self.assertEqual((code, lines[-1]["connections"]), (0, 1))
+        self.assertEqual(set(self.oy.state), {"conn:a", "key:0a"})
 
 
 if __name__ == "__main__":
