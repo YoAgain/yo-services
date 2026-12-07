@@ -47,11 +47,18 @@ and [YoAgain/yo#37](https://github.com/YoAgain/yo/issues/37).
 - Reminders are Oy's timers: one fires once, on any node. A bridge's other side (IFTTT) calls `/v1/svc/NAME/hook/…` at
   any node.
 - The operator's config names each service and its folder, and how every service starts (this repo's
-  [runner.py](runner.py) for the script, Yo's executor beside it). `oy service add ping yo` starts PING everywhere;
+  [runner.py](runner.py) for the script, the [executor](executor) beside it). `oy service add ping yo` starts PING everywhere;
   secrets with `oy service secret set ping NAME`, the value on stdin.
 - [test_mesh.py](test_mesh.py) runs PING, YoGPT, IFTTT and a reminder on three nodes with the real `yo`.
 
 </details>
+
+## The executor
+
+[executor](executor) holds a service's Yo account (`yo listen` underneath), asks the script, and lets through only what
+the service's TOML allows. One binary for every service; a release (`yo-services-linux-x86_64` and its `.sha256`) is what
+the mesh's operator pins. `cargo test` in `executor/` (its end-to-end test needs `YO_BIN`, a `yo`).
+[migrate_book.py](executor/migrate_book.py) moves a book of before onto the mesh.
 
 ## Build one
 
