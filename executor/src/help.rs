@@ -7,11 +7,22 @@ use image::{codecs::jpeg::JpegEncoder, imageops, Rgb, RgbImage};
 use std::io::Cursor;
 
 const FONT: &[u8] = include_bytes!("../assets/Montserrat-Bold.ttf");
-const WIDTH: u32 = 1080;
-const HEIGHT: u32 = 1920;
+/// 900 × 1600: `yo send --photo` takes no side over 1600. The layout is a 1080 × 1920 one's (`at`).
+const WIDTH: u32 = 900;
+const HEIGHT: u32 = 1600;
 const AMETHYST: Rgb<u8> = Rgb([0x9B, 0x59, 0xB6]);
 const WHITE: Rgb<u8> = Rgb([255; 3]);
-const LOGO: u32 = 260;
+const LOGO: u32 = at(260);
+
+/// A length of the 1080 × 1920 layout, at this size.
+const fn at(length: u32) -> u32 {
+    length * HEIGHT / 1920
+}
+
+/// A font size of that layout, at this size.
+fn pt(size: f32) -> f32 {
+    size * HEIGHT as f32 / 1920.0
+}
 
 /// `logo`: a PNG, left out if it does not read.
 pub fn draw(name: &str, url: &str, logo: Option<&[u8]>) -> Option<Vec<u8>> {
@@ -21,29 +32,31 @@ pub fn draw(name: &str, url: &str, logo: Option<&[u8]>) -> Option<Vec<u8>> {
         let logo = imageops::resize(&logo, LOGO, LOGO, imageops::FilterType::Lanczos3);
         for (x, y, pixel) in logo.enumerate_pixels() {
             if rounded(x, y) {
-                picture.put_pixel((WIDTH - LOGO) / 2 + x, 200 + y, *pixel);
+                picture.put_pixel((WIDTH - LOGO) / 2 + x, at(200) + y, *pixel);
             }
         }
     }
-    text(&mut picture, &font, &format!("Connect {name}"), 620, 116.0);
-    text(&mut picture, &font, "first", 750, 116.0);
+    text(&mut picture, &font, &format!("Connect {name}"), at(620), pt(116.0));
+    text(&mut picture, &font, "first", at(750), pt(116.0));
     code(&mut picture, url)?;
-    text(&mut picture, &font, "Open", 1590, 60.0);
-    text(&mut picture, &font, url.trim_start_matches("https://"), 1710, 110.0);
-    let mut jpeg = Vec::new();
-    JpegEncoder::new_with_quality(&mut jpeg, 85).encode_image(&picture).ok()?;
-    (jpeg.len() <= MAX_PICTURE).then_some(jpeg)
+    text(&mut picture, &font, "Open", at(1590), pt(60.0));
+    text(&mut picture, &font, url.trim_start_matches("https://"), at(1710), pt(110.0));
+    jpeg(&picture)
 }
 
 /// The picture for a sender over a limit (Oy #13 / limits B): "Wait a moment", once while the limit holds them.
 pub fn wait(name: &str) -> Option<Vec<u8>> {
     let font = FontRef::try_from_slice(FONT).ok()?;
     let mut picture = RgbImage::from_pixel(WIDTH, HEIGHT, AMETHYST);
-    text(&mut picture, &font, "Wait", 820, 220.0);
-    text(&mut picture, &font, "a moment", 1060, 150.0);
-    text(&mut picture, &font, name, 1700, 80.0);
+    text(&mut picture, &font, "Wait", at(820), pt(220.0));
+    text(&mut picture, &font, "a moment", at(1060), pt(150.0));
+    text(&mut picture, &font, name, at(1700), pt(80.0));
+    jpeg(&picture)
+}
+
+fn jpeg(picture: &RgbImage) -> Option<Vec<u8>> {
     let mut jpeg = Vec::new();
-    JpegEncoder::new_with_quality(&mut jpeg, 85).encode_image(&picture).ok()?;
+    JpegEncoder::new_with_quality(&mut jpeg, 85).encode_image(picture).ok()?;
     (jpeg.len() <= MAX_PICTURE).then_some(jpeg)
 }
 
@@ -66,8 +79,8 @@ fn rounded(x: u32, y: u32) -> bool {
 fn code(picture: &mut RgbImage, url: &str) -> Option<()> {
     let code = qrcode::QrCode::new(url).ok()?;
     let modules = code.width() as u32;
-    let size = 500 / modules;
-    let (side, top) = (modules * size, 840 + 4 * size);
+    let size = at(500) / modules;
+    let (side, top) = (modules * size, at(840) + 4 * size);
     let left = (WIDTH - side) / 2;
     let quiet = 4 * size;
     for y in 0..side + 2 * quiet {
@@ -88,7 +101,7 @@ fn text(picture: &mut RgbImage, font: &FontRef, text: &str, y: u32, size: f32) {
         let font = font.as_scaled(PxScale::from(size));
         text.chars().map(|c| font.h_advance(font.glyph_id(c))).sum::<f32>()
     };
-    let size = size.min(size * (WIDTH as f32 - 120.0) / wide(size));
+    let size = size.min(size * (WIDTH - at(120)) as f32 / wide(size));
     let mut x = (WIDTH as f32 - wide(size)) / 2.0;
     for c in text.chars() {
         let id = font.glyph_id(c);
@@ -113,10 +126,17 @@ fn text(picture: &mut RgbImage, font: &FontRef, text: &str, y: u32, size: f32) {
 mod tests {
     use super::*;
 
+    /// Its size, as `yo send --photo` reads it: a larger side than 1600 is not sent at all.
+    fn sent_size(jpeg: &[u8]) -> (u32, u32) {
+        let reader = image::ImageReader::with_format(Cursor::new(jpeg), image::ImageFormat::Jpeg);
+        reader.into_dimensions().unwrap()
+    }
+
     #[test]
     fn the_wait_picture_is_a_jpeg_small_enough_to_send() {
         let jpeg = wait("YoGPT").unwrap();
         assert!(jpeg.starts_with(b"\xff\xd8\xff") && jpeg.len() <= MAX_PICTURE);
+        assert_eq!(sent_size(&jpeg), (900, 1600));
         if let Ok(path) = std::env::var("HELP_SAMPLE") {
             std::fs::write(format!("{path}-wait.jpg"), &jpeg).unwrap();
         }
@@ -127,7 +147,8 @@ mod tests {
         let logo = std::env::var("HELP_LOGO").ok().and_then(|path| std::fs::read(path).ok());
         for logo in [logo.as_deref(), Some(&b"no png"[..]), None] {
             let jpeg = draw("IFTTT", "https://ifttt.com/yo", logo).unwrap();
-            assert!(jpeg.starts_with(b"\xff\xd8\xff"));
+            assert!(jpeg.starts_with(b"\xff\xd8\xff") && jpeg.len() <= MAX_PICTURE);
+            assert_eq!(sent_size(&jpeg), (900, 1600));
             if let Ok(path) =
                 std::env::var("HELP_SAMPLE").map(|path| format!("{path}-{}.jpg", logo.map_or(0, <[u8]>::len)))
             {
