@@ -39,6 +39,7 @@ class FakeOy(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
         self.state: dict[str, tuple[str | None, int]] = {}
         self.timers: dict[str, dict] = {}
         self.puts = 0
+        self.timer_puts = 0
         self.lock = threading.Lock()
         super().__init__(path, Handler)
 
@@ -65,11 +66,16 @@ class Handler(http.server.BaseHTTPRequestHandler):
         value, version = self.server.state.get(key, (None, 0))
         self.answer(200 if value is not None else 404, {"value": value, "version": version})
 
+    def do_DELETE(self):
+        self.server.timers.pop(self.path.removeprefix("/timers/"), None)
+        self.answer(204)
+
     def do_PUT(self):
         s, body = self.server, self.body()
         with s.lock:
             if self.path.startswith("/timers/"):
                 s.timers[self.path.removeprefix("/timers/")] = body
+                s.timer_puts += 1
                 return self.answer(204)
             key = self.path.removeprefix("/state/")
             _, version = s.state.get(key, (None, 0))
@@ -145,11 +151,11 @@ class Migrate(unittest.TestCase):
         self.assertEqual((summary["connections"], summary["kept"], summary["reminders"], summary["requests_left"],
                           summary["traffic_rows_left"], summary["conflicts"]), (1, 2, 1, 1, 7, 0))
         self.assertNotIn("anna", json.dumps(lines[:-1]), "no user in what it prints")
-        # Again: nothing changes, nothing is a conflict.
-        puts = self.oy.puts
+        # Again: nothing changes, nothing is a conflict, and the timer (its occurrence) is not set anew.
+        puts, timer_puts = self.oy.puts, self.oy.timer_puts
         code, lines = self.run_it("--socket", str(self.oy.server_address))
-        self.assertEqual((code, self.oy.puts), (0, puts))
-        self.assertTrue(all(l["done"] in ("same", "written") for l in lines[:-1]))
+        self.assertEqual((code, self.oy.puts, self.oy.timer_puts), (0, puts, timer_puts))
+        self.assertTrue(all(l["done"] in ("same", "left") for l in lines[:-1]))
         self.assertEqual(sqlite3.connect(self.db).execute("SELECT count(*) FROM services_yos").fetchone()[0], 8)
 
     def test_a_row_of_the_mesh_is_never_overwritten(self):
@@ -162,6 +168,17 @@ class Migrate(unittest.TestCase):
         self.assertEqual(self.value("rem:dora"), NOW + 9999)
         self.assertNotIn("remind:dora", self.oy.timers, "the executor's own reminder stays")
         self.assertEqual(lines[-1]["conflicts"], 2)
+
+    def test_what_the_mesh_deleted_since_stays_deleted(self):
+        book(self.db, schema(), ROWS)
+        self.oy.state["conn:anna"] = (None, 2)  # connected once, disconnected since
+        self.oy.state["rem:dora"] = (None, 2)  # reminded once, sent since
+        code, lines = self.run_it("--socket", str(self.oy.server_address))
+        self.assertEqual((code, lines[-1]["conflicts"]), (1, 2))
+        self.assertEqual((self.oy.state["conn:anna"], self.oy.state["rem:dora"]), ((None, 2), (None, 2)))
+        self.assertEqual(self.oy.timers, {})
+        self.assertNotIn("key:aa", self.oy.state, "no index of a connection that is gone")
+        self.assertNotIn("kept:anna", self.oy.state)
 
     def test_dry_run_writes_nothing_and_the_old_schema_has_nothing_to_take(self):
         book(self.db, schema(), ROWS)

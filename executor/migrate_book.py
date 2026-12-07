@@ -113,11 +113,14 @@ class Oy:
         return value, int(answer.get("version", 0))
 
     def put_if_absent(self, key: str, value: object) -> str:
-        """written, same, or other (there already, another value: left as it is)."""
+        """written, same, or other (there already, another value, or deleted on the mesh since: left as it is)."""
         while True:
             old, version = self.state(key)
             if old is not None:
                 return "same" if old == value else "other"
+            if version != 0:
+                # Written once and deleted since (a disconnect, a reminder sent): the mesh's word stands.
+                return "other"
             status, _ = self.ask("PUT", f"/state/{key}", {"value": json.dumps(value), "version": version})
             if status == 200:
                 return "written"
@@ -148,16 +151,34 @@ def main(argv: list[str] | None = None) -> int:
     writes, counts = plan(a.book, a.bot, now)
     oy = Oy(a.socket) if a.socket else None
     others = 0
+    written: set[str] = set()
+    kept_conn: set[str] = set()
     # Reminders' timers after their markers; the index of a key after its connection (as the executor writes them).
     for kind, key, value in writes:
         if oy is None:
             done = "would write"
+        elif kind == "state" and key.startswith(("key:", "kept:")) and f"conn:{value if key.startswith('key:') else key[5:]}" not in kept_conn:
+            # An index or what was kept, only of a connection the mesh has as this book has it.
+            done = "left"
         elif kind == "state":
             done = oy.put_if_absent(key, value)
+            if done == "written":
+                written.add(key)
+            if key.startswith("conn:") and done in ("written", "same"):
+                kept_conn.add(key)
         else:
-            # A timer only where its marker is this reminder's (the executor's own, if one came meanwhile, wins).
-            marker, _ = oy.state(key.replace("remind:", "rem:", 1))
-            done = oy.timer(key, value) if marker == value["due"] // 1000 else "left"
+            # A timer only for a marker this run wrote itself (from never written): a timer of an earlier run, or the
+            # executor's own, is never replaced (a new occurrence would end a claim of it).
+            marker_key = key.replace("remind:", "rem:", 1)
+            done = oy.timer(key, value) if marker_key in written else "left"
+            # The executor may have set a reminder of its own between the marker and this timer: then its due wins.
+            marker, _ = oy.state(marker_key)
+            if done == "written" and marker != value["due"] // 1000:
+                if isinstance(marker, int):
+                    oy.timer(key, {"due": marker * 1000, "data": value["data"]})
+                else:
+                    oy.ask("DELETE", f"/timers/{key}")
+                done = "other"
         others += done == "other"
         print(json.dumps({"kind": kind, "key": shown(key), "done": done}))
     print(json.dumps({"bot": a.bot, "written": oy is not None, **counts, "conflicts": others}))
