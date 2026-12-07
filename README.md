@@ -44,10 +44,11 @@ claim's end and the answer loses that answer (the price of never answering twice
   connected user sent, and reminders (Oy's timers: one fires once, on any node, also when the node that set it is gone).
 - The other side of a bridge (IFTTT) calls `/v1/svc/NAME/hook/…` at any node, not the entrance: what the entrance
   handed on, Oy hands on. The entrance keeps only the catalog. (Behind the proxy, `api.justyo.app/NAME/…` maps there.)
-- Oy starts the copies from the pins in [oy/](oy): the script's runner and Yo's executor, each a transient systemd unit
-  with the sandbox of before (the runner without network, files or secrets; the executor as `oy-svc-NAME`, its state
-  its own). `oy service add ping yo yo/ping ping` starts PING on every node that pins it. The table holds names and
-  arguments, never commands; updating a service is a new commit in its pins, node by node.
+- Oy starts the copies from the pins in [oy/](oy): the script's runner and Yo's executor, as processes of the node's
+  one sandboxed runner (a systemd unit, user `oy-svc`), each in a cgroup of its own with its limits, so one cannot
+  starve another. All services of a node share that sandbox (user, network, files): fine, it is all our own code.
+  `oy service add ping yo yo/ping ping` starts PING on every node that pins it. The table holds names and arguments,
+  never commands; updating a service is a new commit in its pins, node by node.
 - Secrets (`YO_HUB_KEYS`, an API key, a bridge's `SERVICES_KEY`): `oy service secret set ping NAME`, the value on stdin.
 - [test_mesh.py](test_mesh.py) runs PING, YoGPT, IFTTT and a reminder on three nodes with the real `yo`.
 

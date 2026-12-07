@@ -1,7 +1,8 @@
 # YoGPT on an Oy mesh.
-# Oy (spec 4.5) runs it on every node that has this file beside its hub.toml: `oy service add yogpt yo yo/yogpt yogpt`.
-# The script's runner and the executor, each a transient systemd unit with Oy's sandbox and what is added here: the
-# same as Yo's services/systemd without the mesh. The commit is this checkout's, set by the operator.
+# Oy (spec 4.5) runs it on every node that has this file in its pins directory: `oy service add yogpt yo yo/yogpt yogpt`.
+# The script's runner and the executor, two processes of the node's Oy runner (one sandboxed unit for all services),
+# each in a cgroup of its own with the limits below (MemoryMax, MemorySwapMax, TasksMax, CPUQuota). The rest of the
+# properties count only with isolate = true (units of its own). The commit is this checkout's, set by the operator.
 [services.yogpt]
 app = "yo"
 commit = "COMMIT"
