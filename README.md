@@ -35,32 +35,21 @@ for each Yo in a fork of that: anew every time, without waiting for Python to st
 ## How services run on the mesh
 
 Every Oy node runs its own copy of every service ([Oy #1](https://github.com/chriopter/Oy/issues/1),
-[spec](https://github.com/chriopter/Oy/blob/main/protocol/SPEC.md#45-services)): the same account, each copy a linked device of its own, nothing copied between nodes. Every copy gets
-every Yo; one claims it before it answers. The claim is one write the whole mesh sees, so no Yo is answered twice, and
-a copy that dies before it answered hands the Yo to another after 30 s. One that dies between its claim's end and the
-answer loses that answer (the price of never answering twice).
+[spec](https://github.com/chriopter/Oy/blob/main/protocol/SPEC.md#45-services)): the same account, each copy a linked device of its own. Every copy gets every Yo; the one on the node
+the Yo came in at claims it first, another only 3 s later. The claim is one write the whole mesh sees, so no Yo is
+answered twice, and a copy that dies before it answered hands the Yo to another after 30 s. One that dies between its
+claim's end and the answer loses that answer (the price of never answering twice).
 
-- Oy starts the copies itself from a table the nodes share: `oy service add ping yo yo/ping` starts PING on every node
-  that pins it, `remove` stops it. A copy without an account links itself through its node.
-- A node runs only what its operator pinned: `NAME.oy-service.toml` names the program in this repository
-  ([oy_service.py](oy_service.py), which starts the script's runner and Yo's executor, the two processes systemd starts
-  without the mesh, but without systemd's sandbox: under Oy both run as Oy's user),
-  its commit, the app and the arguments allowed. The table holds names and arguments, never commands. Updating a
-  service is a new commit in that pin, node by node.
-
-  ```toml
-  [services.ping]
-  app     = "yo"
-  program = "oy_service.py"
-  args    = [["yo/ping"]]
-  commit  = "COMMIT OF THIS CHECKOUT"
-  ```
-
-- Secrets (an API key): `oy service secret set yogpt NAME`, the value on stdin; every copy gets it as an environment
-  variable.
-- A script changes nothing: Yo's executor claims each Yo before it answers, and without Oy runs as before.
-- Not yet on the mesh: what the executor remembers (reminders, connections of a bridge) is still each node's own; a
-  service with `cron` or a `[bridge]` stays pinned on one node until it keeps that in Oy's shared state.
+- What a service remembers is the mesh's, not a node's: who is connected to a bridge, its requests to connect, what a
+  connected user sent, and reminders (Oy's timers: one fires once, on any node, also when the node that set it is gone).
+- The other side of a bridge (IFTTT) calls `/v1/svc/NAME/hook/…` at any node, not the entrance: what the entrance
+  handed on, Oy hands on. The entrance keeps only the catalog. (Behind the proxy, `api.justyo.app/NAME/…` maps there.)
+- Oy starts the copies from the pins in [oy/](oy): the script's runner and Yo's executor, each a transient systemd unit
+  with the sandbox of before (the runner without network, files or secrets; the executor as `oy-svc-NAME`, its state
+  its own). `oy service add ping yo yo/ping ping` starts PING on every node that pins it. The table holds names and
+  arguments, never commands; updating a service is a new commit in its pins, node by node.
+- Secrets (`YO_HUB_KEYS`, an API key, a bridge's `SERVICES_KEY`): `oy service secret set ping NAME`, the value on stdin.
+- [test_mesh.py](test_mesh.py) runs PING, YoGPT, IFTTT and a reminder on three nodes with the real `yo`.
 
 ## Build one
 
