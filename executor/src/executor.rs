@@ -319,7 +319,7 @@ impl Executor {
                     let forget = !job.user.is_empty() && actions.contains(&Action::Forget);
                     let changes = Changes { user: job.user.clone(), forget, now: now(), ..Changes::default() };
                     if !claim.done_with(|| self.commit(&claim.socket, &claim.id, claim.round, &changes)) {
-                        // Another round's: it answers, nothing goes from here.
+                        // Another round's (it answers), or over the limits: nothing goes from here.
                         return Err(Failure { code: 1, retryable: true });
                     }
                     self.act(&job, None, &actions, true)?;
@@ -448,34 +448,41 @@ impl Executor {
                 return Err(failure);
             }
         };
-        changes.forget = actions.contains(&Action::Forget);
-        changes.remind = came.and(actions.iter().find_map(|a| match a {
-            Action::Remind(due) => Some(*due),
-            _ => None,
-        }));
-        if self.commit(socket, id, round, &changes) != crate::mesh::Done::Committed {
-            return Ok(());
+        // In their order, as the SQLite book does them: a forget after a reminder leaves none, one before it keeps it.
+        for action in &actions {
+            match action {
+                Action::Forget => (changes.forget, changes.remind) = (true, None),
+                Action::Remind(due) if came.is_some() => changes.remind = Some(*due),
+                _ => {}
+            }
+        }
+        match self.commit(socket, id, round, &changes) {
+            crate::mesh::Done::Committed => {}
+            // Over the service's limits: not done, nothing sent; the claim runs out and it is tried again.
+            crate::mesh::Done::Full => return Err(Failure { code: 1, retryable: true }),
+            _ => return Ok(()),
         }
         let acted = self.act(job, came, &actions, true);
-        // Sent after the done: one that fails now is set again outside the job (its occurrence ended with it).
-        if let (Err(_), Some(id)) = (&acted, job.reminder) {
-            self.book.again(id, now());
+        // Sent after the done: its marker goes now; one that failed is set again (its occurrence ended with the done).
+        if let Some(id) = job.reminder {
+            match &acted {
+                Ok(()) => drop(self.book.done(id, now())),
+                Err(_) => self.book.again(id, now()),
+            }
         }
         acted
     }
 
-    /// The done write of a claim with the job's changes, read anew while a row moves meanwhile. Over the service's
-    /// limits the claim is still done (its answer goes), without what it would keep.
+    /// The done write of a claim with the job's changes, read anew while a row moves meanwhile.
     fn commit(&self, socket: &std::path::Path, id: &str, round: i64, changes: &Changes) -> crate::mesh::Done {
         use crate::mesh::Done;
         for _ in 0..8 {
             let Some((state, timers)) = self.book.job_writes(changes) else { return Done::Lost };
-            match crate::mesh::done_job(socket, id, round, state, timers.clone()) {
+            match crate::mesh::done_job(socket, id, round, state, timers) {
                 Done::Moved => continue,
                 Done::Full => {
-                    eprintln!("the shared state is full: a job's changes are not kept");
-                    let ends: Vec<_> = timers.into_iter().filter(|t| !t["generation"].is_null()).collect();
-                    return crate::mesh::done_job(socket, id, round, Vec::new(), ends);
+                    eprintln!("the shared state is full: a job is not done");
+                    return Done::Full;
                 }
                 done => return done,
             }

@@ -908,8 +908,9 @@ mod mesh_book {
             let new = match (c.remind, &c.occurrence) {
                 (Some(at), _) => Some(Some(json!(at))),
                 _ if c.forget => due.map(|_| None),
-                // Its own reminder's marker only (one set meanwhile stays): gone, or moved with it.
-                (None, Some(o)) if due == Some(o.due_s) => Some(c.again.map(|at| json!(at))),
+                // A reminder whose script failed: its own marker (one set meanwhile stays) moves with it. One that is
+                // sent keeps its marker until then (`sent`; `again` needs it if the send fails).
+                (None, Some(o)) if c.again.is_some() && due == Some(o.due_s) => Some(c.again.map(|at| json!(at))),
                 _ => None,
             };
             if let Some(new) = new {
@@ -928,10 +929,20 @@ mod mesh_book {
         (state, timers)
     }
 
+    /// Every key of a prefix, past Oy's 1000 a listing: a full listing is listed again by each next hex digit (user
+    /// ids and hashes are hex).
+    fn all_keys(socket: &Path, prefix: &str) -> Vec<String> {
+        let keys = mesh::keys(socket, prefix);
+        if keys.len() < 1000 || prefix.len() > 80 {
+            return keys;
+        }
+        "0123456789abcdef".chars().flat_map(|c| all_keys(socket, &format!("{prefix}{c}"))).collect()
+    }
+
     /// Requests that are over go; and what holds a user id past its time (YoIP §3.5): what a connected user sent after
     /// `KEPT_S`, a reminder's marker once far too late, a disconnect's mark once no request of before can be exchanged.
     pub fn tidy(socket: &Path, now: i64) {
-        for name in mesh::keys(socket, "kept:") {
+        for name in all_keys(socket, "kept:") {
             change(socket, &name, (), |old| {
                 let Some(list) = old.and_then(Value::as_array) else { return (None, ()) };
                 let fresh: Vec<Value> =
@@ -943,13 +954,13 @@ mod mesh_book {
                 }
             });
         }
-        for name in mesh::keys(socket, "rem:") {
+        for name in all_keys(socket, "rem:") {
             change(socket, &name, (), |old| match old.and_then(Value::as_i64) {
                 Some(due) if due <= now - TOO_LATE_S => (Some(None), ()),
                 _ => (None, ()),
             });
         }
-        for name in mesh::keys(socket, "gone:") {
+        for name in all_keys(socket, "gone:") {
             change(socket, &name, (), |old| match old.and_then(Value::as_i64) {
                 Some(at) if at + REQUEST_S + CODE_S < now => (Some(None), ()),
                 _ => (None, ()),
@@ -1239,6 +1250,7 @@ mod on_a_mesh {
 
     /// Oy's socket and what is behind it. `/claim/done` as Oy has it: the claim's round, every state row's version and
     /// every timer's generation checked first, then all of it written, or nothing.
+    #[allow(clippy::map_entry)] // a claim is checked first, and taken only once all of its write holds
     fn oy_with() -> (std::path::PathBuf, Arc<Mutex<Fake>>) {
         let path = std::env::temp_dir().join(format!("book-mesh-{}-{}.sock", std::process::id(), rand_n()));
         let listener = std::os::unix::net::UnixListener::bind(&path).unwrap();
@@ -1327,8 +1339,11 @@ mod on_a_mesh {
                     }
                     ("GET", p) if p.starts_with("/state?prefix=") => {
                         let prefix = &p["/state?prefix=".len()..];
-                        let keys: Vec<&String> =
+                        // As Oy lists them: sorted, at most 1000.
+                        let mut keys: Vec<&String> =
                             rows.keys().filter(|k| k.starts_with(prefix) && rows[*k].0.is_some()).collect();
+                        keys.sort();
+                        keys.truncate(1000);
                         (200, serde_json::json!({ "keys": keys }))
                     }
                     ("GET", p) if p.starts_with("/state/") => match rows.get(&p[7..]) {
@@ -1490,11 +1505,23 @@ mod on_a_mesh {
         assert_eq!(value(&fake, "rem:finn"), Some(serde_json::json!(now + 600)));
         let (due, generation, data) = fake.lock().unwrap().timers["remind:finn"].clone();
         assert_eq!((due, data.as_str()), ((now + 600) * 1000, "finn"));
-        // The next occurrence is sent: both gone at once.
+        // The next occurrence: ended with its done; its marker stays until it is sent (a failed send sets it again).
         let occurrence = Occurrence { generation, due_s: now + 600, claim: "C3".into(), ..occurrence };
         let sent = Changes { user: "finn".into(), occurrence: Some(occurrence.clone()), now, ..Changes::default() };
         assert_eq!(commit(&book, "C3", &sent), Done::Committed);
-        assert_eq!(value(&fake, "rem:finn"), None);
+        assert!(fake.lock().unwrap().timers.is_empty());
+        assert_eq!(value(&fake, "rem:finn"), Some(serde_json::json!(now + 600)));
+        book.occurrences().insert(3, occurrence.clone());
+        book.again(3, now);
+        assert_eq!(value(&fake, "rem:finn"), Some(serde_json::json!(now + 600)), "set again");
+        assert_eq!(fake.lock().unwrap().timers["remind:finn"].0, (now + 600) * 1000);
+        let generation = fake.lock().unwrap().timers["remind:finn"].1;
+        let occurrence = Occurrence { generation, claim: "C6".into(), ..occurrence };
+        let sent = Changes { user: "finn".into(), occurrence: Some(occurrence.clone()), now, ..Changes::default() };
+        assert_eq!(commit(&book, "C6", &sent), Done::Committed);
+        book.occurrences().insert(6, occurrence);
+        book.done(6, now).unwrap();
+        assert_eq!(value(&fake, "rem:finn"), None, "sent: its marker goes");
         assert!(fake.lock().unwrap().timers.is_empty());
         // An occurrence replaced meanwhile (a new reminder): its old job changes nothing.
         assert_eq!(commit(&book, "C4", &set), Done::Committed);
@@ -1539,6 +1566,15 @@ mod on_a_mesh {
         for stays in ["rem:kim", "gone:max", "conn:hank"] {
             assert!(value(&fake, stays).is_some(), "{stays}");
         }
+        // Past Oy's 1000 a listing: what ran out behind a thousand fresh ones goes too.
+        for n in 0..1001 {
+            let fresh = serde_json::json!([{ "id": "x", "kind": "yo", "at": now }]).to_string();
+            fake.lock().unwrap().rows.insert(format!("kept:0{n:031x}"), (Some(fresh), 1));
+        }
+        let stale = serde_json::json!([{ "id": "y", "kind": "yo", "at": now - KEPT_S - 9 }]).to_string();
+        fake.lock().unwrap().rows.insert(format!("kept:f{:031x}", 1), (Some(stale), 1));
+        book.tidy(now).unwrap();
+        assert_eq!(value(&fake, &format!("kept:f{:031x}", 1)), None);
         // A disconnect leaves only its mark, and that goes once no request of before can be exchanged.
         assert!(book.disconnect("hank").unwrap());
         assert_eq!((value(&fake, "conn:hank"), value(&fake, "kept:hank")), (None, None));
