@@ -1,0 +1,3 @@
+names    = ["PINGTEST"]
+about    = "Sends back what you send (for tests)."
+triggers = ["yo"]
