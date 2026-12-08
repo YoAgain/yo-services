@@ -534,7 +534,7 @@ def connect(m: Mesh, ifttt: Ifttt, alice: Path, state: str, nodes: tuple[int, in
     status, head, _, text = ifttt.authorize(nodes[0], state)
     assert status == 303, text
     page, fragment = head["location"].split("#")
-    assert page == "https://justyo.co/services/ifttt", page
+    assert page == "https://justyo.co/p/services/ifttt", page
     told = dict(p.split("=", 1) for p in fragment.split("&"))
     code, poll = told["code"], told["poll"]
     assert len(code) == 43 and len(poll) == 43 and code != poll

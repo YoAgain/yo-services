@@ -10,7 +10,7 @@ Anna                    IFTTT                     Yo
  ├───────────────────────►│  opens, with state=777 │
  │                        ├───────────────────────►│  hub.justyo.app/v1/svc/ifttt/hook/connect
  │                                                 │  right client_id and redirect_uri? a request, 10 minutes
- │   justyo.co/services/ifttt#…                    │
+ │   justyo.co/p/services/ifttt#…                  │
  │◄────────────────────────────────────────────────┤  a QR code, or "Open in Yo"
  │   opens the app: "Connect IFTTT?" Allow         │
  ├────────────────────────────────────────────────►│  encrypted, to the account IFTTT

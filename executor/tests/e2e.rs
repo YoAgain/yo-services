@@ -365,7 +365,7 @@ fn a_connection_both_ways() {
         let (status, to) = connect(&format!("&client_id=other-client&state={state}"));
         assert_eq!(status, 303);
         let told = to.split_once('#').unwrap();
-        assert_eq!(told.0, format!("https://justyo.co/services/{}", bot.name.to_lowercase()));
+        assert_eq!(told.0, format!("https://justyo.co/p/services/{}", bot.name.to_lowercase()));
         let (code, poll) = told.1.strip_prefix("code=").unwrap().split_once("&poll=").unwrap();
         (code.to_owned(), oyip::unb64(code).unwrap(), poll.to_owned())
     };

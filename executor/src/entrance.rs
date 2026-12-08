@@ -115,7 +115,7 @@ fn routes(entrance: Arc<Entrance>) -> Router {
 
 /// For people the list is the website's.
 async fn page() -> Response {
-    axum::response::Redirect::temporary("https://justyo.co/services").into_response()
+    axum::response::Redirect::temporary("https://justyo.co/p/services").into_response()
 }
 
 async fn services_json(State(entrance): State<Arc<Entrance>>) -> Response {
