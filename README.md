@@ -11,9 +11,10 @@ Services you can [Yo](https://github.com/YoAgain/yo). PING and YoGPT run.
 
 ## How it works
 
-To the hub, a service is a user like any other. The server runs its script for each Yo; the script never sees who you
-are. [runner.py](runner.py) keeps one process per service, the script read and its modules imported once, and runs it
-for each Yo in a fork of that: anew every time, without waiting for Python to start.
+To the hub, a service is a user like any other. [Oy](https://github.com/chriopter/Oy) runs every service on every
+node the same way: `oy service-host` holds the account, claims each Yo, asks the script and does only what the
+service's TOML allows; `oy service-script` runs the script, each Yo in a fork of one Python process. This repository
+holds only the services: a folder each, its TOML, its script, its pictures. The script never sees who you are.
 
 ```text
                 Your phone
@@ -23,7 +24,7 @@ for each Yo in a fork of that: anew every time, without waiting for Python to st
 │ Delivers Yos. Cannot read them.        │
 └───────────────────┬────────────────────┘
 ┌───────────────────┴────────────────────┐
-│ Executor                               │
+│ oy service-host                        │
 │ Has the account. Checks with ping.toml │
 └───────────────────┬────────────────────┘
 ┌───────────────────┴────────────────────┐
@@ -35,37 +36,32 @@ for each Yo in a fork of that: anew every time, without waiting for Python to st
 ## How services run on the mesh
 
 Every Oy node runs its own copy of every service, and the node a Yo arrives at answers it, never twice. What a service
-remembers (connections, reminders, web calls of a bridge) is shared by the whole mesh. Every service runs the same way,
-in one sandbox with the same limits: a service is just its folder here. Details: [Oy spec §4.5](https://github.com/chriopter/Oy/blob/main/protocol/SPEC.md#45-services)
-and [YoAgain/yo#37](https://github.com/YoAgain/yo/issues/37).
+remembers (connections, reminders, web calls of a bridge) is shared by the whole mesh. Details:
+[Oy spec §4.5](https://github.com/chriopter/Oy/blob/main/protocol/SPEC.md#45-services) and
+[YoAgain/yo#37](https://github.com/YoAgain/yo/issues/37).
 
 <details>
 <summary>More</summary>
 
 - Each copy is a linked device of the service's account. The copy on the node the Yo came in at claims it first,
   another only 3 s later; one that dies before it answered hands the Yo on after 30 s.
-- Reminders are Oy's timers: one fires once, on any node. A bridge's other side (IFTTT) calls `/v1/svc/NAME/hook/…` at
-  any node.
-- The operator's config names each service and its folder, and how every service starts (this repo's
-  [runner.py](runner.py) for the script, the [executor](executor) beside it). `oy service add ping yo` starts PING everywhere;
-  secrets with `oy service secret set ping NAME`, the value on stdin.
+- Reminders are Oy's timers: one fires once, on any node.
+- Only a service with `external = true` has an address from outside: `api.justyo.app/NAME/…` (Oy's
+  `/v1/svc/NAME/hook/…`), at any node. Every other one: `404`.
+- The operator's config names each service and its folder; every service starts the same way (`{oy} service-host`,
+  `{oy} service-script`). `oy service add ping yo` starts PING everywhere; secrets with
+  `oy service secret set ping NAME`, the value on stdin.
 - [test_mesh.py](test_mesh.py) runs PING, YoGPT, IFTTT and a reminder on three nodes with the real `yo`; IFTTT end to
-  end, each call as IFTTT's Service API and endpoint tests make it, at another node: connect, Yo me, a photo, You Yo
-  IFTTT, reconnect, a node down, disconnect from the app.
+  end through the API host, each call as IFTTT's Service API and endpoint tests make it, at another node: connect,
+  Yo me, a photo, You Yo IFTTT, reconnect, a node down, disconnect from the app. With `OLD_EXECUTOR_BIN` one node runs
+  the executor of before (v0.1.3) beside Oy: a rolling update.
 
 </details>
-
-## The executor
-
-[executor](executor) holds a service's Yo account (`yo listen` underneath), asks the script, and lets through only what
-the service's TOML allows. One binary for every service; a release (`yo-services-linux-x86_64` and its `.sha256`) is what
-the mesh's operator pins. `cargo test` in `executor/` (its end-to-end test needs `YO_BIN`, a `yo`).
-[migrate_book.py](executor/migrate_book.py) moves a book of before onto the mesh.
 
 ## Build one
 
 Copy [template](template): `template.toml` says what it may do, `template.py` does it, `assets/` holds its pictures.
-`python3 test.py` checks it. All fields are required.
+`python3 test.py` checks it (with `OY_BIN`, an `oy`, also as Oy runs it). All fields are required but `external`.
 
 | | |
 |---|---|
@@ -73,8 +69,9 @@ Copy [template](template): `template.toml` says what it may do, `template.py` do
 | `about` | What it does |
 | `triggers` | `"yo"`: answers a Yo, remembers nobody |
 | | `"cron"`: one reminder per Yo, remembers who until then |
+| `external` | Optional, `true`: it has an address from outside, `api.justyo.app/NAME/…` |
 
-Only of a service that users connect with another one (planned), as `[bridge]`, all five:
+Only of a service that users connect with another one, with `external = true`, as `[bridge]`, all five:
 
 | | |
 |---|---|
@@ -84,7 +81,7 @@ Only of a service that users connect with another one (planned), as `[bridge]`, 
 | `call_urls` | Web addresses it may call for a connected user |
 | `key_header` | The header with the other side's key; the key itself is the server's |
 
-The other side calls `hub.justyo.app/v1/svc/NAME/hook/…` (Oy's web calls of a service, any node): `event["trigger"]` is `"webhook"`. The server keeps two values per
+The other side calls `api.justyo.app/NAME/…` (Oy's web calls of a service, any node): `event["trigger"]` is `"webhook"`. The server keeps two values per
 user: the secret such a call carries, which the script never sees, and `event["out"]`, what the other side knows them by
 (the same after a reconnect). `event["keyed"]`: the call has the other side's own key. An empty reply is an empty body.
 

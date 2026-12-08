@@ -1,13 +1,17 @@
 """PING, YoGPT, IFTTT and a reminder service on an Oy mesh of three nodes on this machine, as Oy runs them (Oy spec
 4.5): each node an `oy` of the local mesh (Oy's oy-deploy local), every service started the same way by the node's
-runner in this user's systemd, the real `yo` CLI as the account of each instance and of the people who Yo them.
+runner in this user's systemd (`oy service-host`, `oy service-script`), the real `yo` CLI as the account of each
+instance and of the people who Yo them. IFTTT calls through the services' API host (`/ifttt/…`).
+
+A rolling upgrade: with OLD_EXECUTOR_BIN (the executor of before, yo-services v0.1.3), hub-1 runs PING, YoGPT and the
+reminder with it, hub-2 and hub-3 with Oy; the same accounts, claims and state, each Yo answered once. (IFTTT, never
+run by the executor of before, is left out then.)
 
 IFTTT end to end: its calls as IFTTT's Service API and endpoint tests make them (https://ifttt.com/docs/api_reference,
 https://ifttt.com/docs/testing), each at another node; connecting as the connect page and the app do it; Yo me, with
 a photo; You Yo IFTTT (the realtime call, then IFTTT's poll); reconnect; disconnect from the app; a node down.
 
-Needs OY_DIR (an Oy checkout), OY_BIN, YO_BIN and YO_SERVICES_BIN (this repo's executor), a user systemd; else
-skipped. "Yo me with photo" fetches IFTTT_PHOTO_URL (a public https JPEG; default one of YoGPT's pictures here, on
+Needs OY_DIR (an Oy checkout), OY_BIN (its oy) and YO_BIN, a user systemd; else skipped. "Yo me with photo" fetches IFTTT_PHOTO_URL (a public https JPEG; default one of YoGPT's pictures here, on
 GitHub). `python3 -m pytest test_mesh.py` (about 8 minutes)."""
 import base64
 import gzip
@@ -30,7 +34,9 @@ from pathlib import Path
 import pytest
 
 HERE = Path(__file__).resolve().parent
-NEED = ("OY_DIR", "OY_BIN", "YO_BIN", "YO_SERVICES_BIN")
+NEED = ("OY_DIR", "OY_BIN", "YO_BIN")
+OLD = os.environ.get("OLD_EXECUTOR_BIN")
+API_HOST = "api.services.test"
 pytestmark = pytest.mark.skipif(not all(os.environ.get(v) for v in NEED), reason="needs " + ", ".join(NEED))
 if all(os.environ.get(v) for v in NEED):
     sys.path.insert(0, str(Path(os.environ["OY_DIR"]) / "ops" / "deploy"))
@@ -55,14 +61,15 @@ def toml_value(value) -> str:
     return json.dumps(value)
 
 
-def pins(services: dict[str, str], proxy: int) -> str:
+def pins(services: dict[str, str], proxy: int, old: str | None = None) -> str:
     """The pins file as oy-deploy writes it from the operator's [services] (Oy spec 4.5): every service started the
-    same way, the script's runner and the executor, its programs this machine's. Calls out go through `proxy`, which
-    only notes where they go (nothing here reaches IFTTT)."""
+    same way, by Oy itself (`{oy}`), or, `old`, its main process by the executor of before. Calls out go through
+    `proxy`, which only notes where they go (nothing here reaches IFTTT)."""
+    main = {"program": old, "argv": ["{checkout}/{dir}"]} if old else \
+        {"program": "{oy}", "argv": ["service-host", "{checkout}/{dir}"]}
     start = {
-        "script": {"program": "/usr/bin/python3", "argv": ["-I", "-B", "{checkout}/runner.py",
-                                                            "{checkout}/{dir}/{name}.py"], "listen": True},
-        "main": {"program": os.environ["YO_SERVICES_BIN"], "argv": ["{checkout}/{dir}"],
+        "script": {"program": "{oy}", "argv": ["service-script", "{checkout}/{dir}/{name}.py"], "listen": True},
+        "main": {**main,
                  "env": {"YO_BIN": os.environ["YO_BIN"], "SCRIPT_SOCKET": "{runtime}/script.sock",
                          "YO_STATE": "{state}/account", "SERVICES_DB": "{state}/book.sqlite",
                          "HTTPS_PROXY": f"http://127.0.0.1:{proxy}"}},
@@ -176,8 +183,9 @@ class Ifttt:
     def ask(self, node: int, method: str, path: str, body=None, *, headers=None, form=None, bearer=None,
             service_key=None, again_on_503=True):
         """One call; (status, headers, the JSON body or None, the text)."""
-        url = self.mesh.url(node) + "/v1/svc/ifttt/hook" + path
-        head = {"Accept": "application/json", "Accept-Charset": "utf-8", "Accept-Encoding": "gzip, deflate",
+        # As IFTTT calls it: its API URL prefix https://API_HOST/ifttt (the tunnel's one rule to every node).
+        url = self.mesh.url(node) + "/ifttt" + path
+        head = {"Host": API_HOST, "Accept": "application/json", "Accept-Charset": "utf-8", "Accept-Encoding": "gzip, deflate",
                 "X-Request-ID": uuid.uuid4().hex, **(headers or {})}
         data = None
         if form is not None:
@@ -287,7 +295,10 @@ def mesh():
         for i in (1, 2, 3):
             if i > 1:
                 shutil.copytree(d1 / "yo", m.dir(i) / "yo")
-            with open(m.dir(i) / "oy.toml", "a") as f:
+            # The services' API host: a top-level key, first.
+            config = m.dir(i) / "oy.toml"
+            config.write_text(f'service_api_host = "{API_HOST}"\n' + config.read_text())
+            with open(config, "a") as f:
                 f.write('\n[apps.yo]\nserver_certificate = "yo/server.cert"\nzk_params = "yo/zk.params"\nlink = true\n')
         # An OHTTP key (the yo CLI talks through OHTTP only), the same on every node.
         m.local.run(["ohttp", "new", "ohttp-pq.key", "3"], d1)
@@ -305,11 +316,12 @@ def mesh():
         (checkout / "yo" / "later" / "later.py").write_text(LATER)
         (checkout / "yo" / "later" / "later.toml").write_text(
             'names = ["LATER"]\nabout = "A Yo a minute later."\ntriggers = ["yo", "cron"]\n')
-        m.services = {"ping": ("yo/ping", "PING"), "yogpt": ("yo/yogpt", "YoGPT"),
-                      "later": ("yo/later", "LATER"), "ifttt": ("partner/ifttt", "IFTTT")}
+        m.services = {"ping": ("yo/ping", "PING"), "yogpt": ("yo/yogpt", "YoGPT"), "later": ("yo/later", "LATER")}
+        if not OLD:
+            m.services["ifttt"] = ("partner/ifttt", "IFTTT")
         for i in (1, 2, 3):
             (m.dir(i) / "services.toml").write_text(
-                pins({name: folder for name, (folder, _) in m.services.items()}, m.proxy.port))
+                pins({name: folder for name, (folder, _) in m.services.items()}, m.proxy.port, OLD if i == 1 else None))
         m.local.down(purge=False)
         m.local.up()  # pins, the app yo and the OHTTP key are read at start
         # Each service's account, made by hand on hub-1 (the first instance); the others link themselves.
@@ -355,6 +367,12 @@ def mesh():
 
 def test_yo_services_on_a_mesh(mesh):
     m, who = mesh, mesh.who
+    # Not declared external: no address from outside, at the hub's route or the API host.
+    for url, host in (("/v1/svc/ping/hook/x", None), ("/ping/x", API_HOST), ("/", API_HOST)):
+        request = urllib.request.Request(m.url(1) + url, headers={"Host": host} if host else {})
+        with pytest.raises(urllib.error.HTTPError) as refused:
+            urllib.request.urlopen(request, timeout=10)
+        assert refused.value.code == 404, url
     # PING: a Yo back, once, from the node it came in at (alice's, hub-2).
     m.yo(m.root / "alice", 2, "PING")
     m.wait_for(who["PING"], 1, 60)
@@ -382,6 +400,7 @@ def test_yo_services_on_a_mesh(mesh):
     assert len(m.got(who["LATER"])) == 1, m.seen
 
 
+@pytest.mark.skipif(bool(OLD), reason="the executor of before never ran IFTTT")
 def test_ifttt_as_ifttt_calls_it(mesh):
     m, who, ifttt = mesh, mesh.who, Ifttt(mesh)
     alice = m.root / "alice"

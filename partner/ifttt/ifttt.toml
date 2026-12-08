@@ -1,6 +1,7 @@
 names    = ["IFTTT"]
 about    = "Connects Yo with IFTTT."
 triggers = ["yo"]
+external = true             # IFTTT calls it: api.justyo.app/ifttt/… (Oy's /v1/svc/ifttt/hook/…)
 
 [bridge]
 client_id  = "ifttt"

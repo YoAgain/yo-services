@@ -1,6 +1,7 @@
 names    = ["TEMPLATE"]      # its Yo names: one or more, each an account of its own; event["name"] says which
 about    = "A Yo gets the time, and one Yo ten minutes later."    # what it does
 triggers = ["yo", "cron"]    # "yo": someone Yos it; "cron": a reminder is due, so it may remember who Yoed
+external = true              # an address from outside (api.justyo.app/NAME/…); left out: none, its calls are 404
 
 [bridge]                     # only of a service that users connect with another one; left out, it has none of this
 client_id  = "example"                          # who the other side says it is (OAuth 2)

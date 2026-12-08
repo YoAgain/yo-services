@@ -50,12 +50,16 @@ def settings(path):
     except (OSError, ValueError):
         raise Bad("no TOML") from None
     bridge = toml.pop("bridge", None)
+    # `external`: it has an address from outside (Oy's /v1/svc/NAME/hook/…, api.justyo.app/NAME/…); optional.
+    external = toml.pop("external", False)
+    need(isinstance(external, bool), "external: true or false")
     need({k: type(v) for k, v in toml.items()} == FIELDS, "the fields, no more")
     names = toml["names"]
     need(names and all(isinstance(name, str) and re.fullmatch(r"[A-Za-z0-9._]{1,32}", name) for name in names), "names")
     need(len({name.lower() for name in names}) == len(names), "a name twice")
     need(toml["triggers"] and set(toml["triggers"]) <= {"yo", "cron"}, "triggers")
-    toml["bridge"] = bridge
+    toml["bridge"], toml["external"] = bridge, external
+    need(bridge is None or external, "a bridge needs external = true")
     if bridge is not None:
         need(isinstance(bridge, dict) and {k: type(v) for k, v in bridge.items()} == BRIDGE, "bridge: all of it, no more")
         need(re.fullmatch(r"[A-Za-z0-9_-]{1,64}", bridge["client_id"]), "client_id")
@@ -198,7 +202,7 @@ def check(action, event, toml, folder):
 
 
 def events(toml):
-    for name, trigger in itertools.product(toml["names"], toml["triggers"] + ["webhook"] * bool(toml["bridge"])):
+    for name, trigger in itertools.product(toml["names"], toml["triggers"] + ["webhook"] * toml["external"]):
         for kind in (trigger,) if trigger in ("cron", "webhook") else ("yo", "picture", "video"):
             for group in (False,) if trigger in ("cron", "webhook") else (False, True):
                 for remembered in (False, True) if "cron" in toml["triggers"] else (False,):
@@ -238,8 +242,7 @@ class Services(unittest.TestCase):
 
     def test_nothing_else_lies_around(self):
         folders = {path.parent for path in SERVICES}
-        # executor/: the program that runs them, not a service.
-        services = (f for f in HERE.glob("*/*") if f.is_dir() and not f.parts[-2].startswith(".") and f.parts[-2] != "executor")
+        services = (f for f in HERE.glob("*/*") if f.is_dir() and not f.parts[-2].startswith("."))
         for folder in [HERE / "template", *services]:
             with self.subTest(folder.name):
                 self.assertIn(folder, folders)
@@ -303,9 +306,12 @@ class Services(unittest.TestCase):
             self.assertNotRegex(text, r"\b[0-9a-f]{32}\b|/home/|\b\d+\.\d+\.\d+\.\d+\b")
 
 
+OY = os.environ.get("OY_BIN")
+
+
 class Runner:
-    """runner.py as systemd starts it: a listening socket as fd 3. Asked as the executor asks: a connection, the
-    event, the end of writing, the answer up to the end."""
+    """A script as Oy runs it (`oy service-script`, Oy spec 4.5): a listening socket as fd 3. Asked as Oy asks: a
+    connection, the event, the end of writing, the answer up to the end."""
 
     def __init__(self, path, *more):
         self.folder = tempfile.TemporaryDirectory()
@@ -315,8 +321,9 @@ class Runner:
         listener.listen(64)
         fd = listener.fileno()
         self.process = subprocess.Popen(
-            [sys.executable, "-I", "-B", str(HERE / "runner.py"), str(path), *more], pass_fds=[fd],
-            preexec_fn=lambda: os.dup2(fd, 3), env={"LISTEN_FDS": "1"}, stderr=subprocess.DEVNULL)
+            [OY, "service-script", str(path), *more], pass_fds=[fd],
+            preexec_fn=lambda: os.dup2(fd, 3), env={"LISTEN_FDS": "1", "OY_SVC_PYTHON": sys.executable},
+            stderr=subprocess.DEVNULL)
         listener.close()
 
     def ask(self, event, end=True, timeout=30):
@@ -344,20 +351,14 @@ class Runner:
         self.folder.cleanup()
 
 
-class TheRunner(unittest.TestCase):
-    """runner.py: the script loaded once, each event in a fork of it, as if started anew."""
+@unittest.skipUnless(OY, "needs OY_BIN, an oy (its own tests check the runner itself)")
+class AsOyRunsThem(unittest.TestCase):
+    """Every service as Oy runs it: loaded once, each event in a fork, as if started anew."""
 
     def runner(self, path, *more):
         runner = Runner(path, *more)
         self.addCleanup(runner.close)
         return runner
-
-    def script(self, code):
-        folder = tempfile.TemporaryDirectory()
-        self.addCleanup(folder.cleanup)
-        path = Path(folder.name) / "x.py"
-        path.write_text(code)
-        return path
 
     def test_every_service_answers_as_when_started_alone(self):
         for path in SERVICES:
@@ -382,38 +383,6 @@ class TheRunner(unittest.TestCase):
                 else:
                     # Every fork draws anew: not the same picture a hundred times.
                     self.assertGreater(len({a[1]["file"] for a in answers}), 10)
-
-    def test_nothing_is_remembered_from_one_event_to_the_next(self):
-        runner = self.runner(self.script(
-            "import json, random, sys\nevent = json.load(sys.stdin)\n"
-            "random.seen = getattr(random, 'seen', 0) + 1\nprint(json.dumps([random.seen]))\n"))
-        self.assertEqual([json.loads(runner.ask({})) for _ in range(5)], [[1]] * 5)
-
-    def test_a_script_that_fails_fails_alone(self):
-        runner = self.runner(self.script(
-            "import json, sys\nevent = json.load(sys.stdin)\nif event['kind'] == 'crash':\n    1 / 0\n"
-            "if event['kind'] == 'exit':\n    print('[1]')\n    sys.exit(3)\nprint('[]')\n"))
-        self.assertEqual(runner.ask({"kind": "crash"}), b"")
-        self.assertEqual(runner.ask({"kind": "exit"}), b"[1]\n")
-        self.assertEqual(runner.ask({"kind": "yo"}), b"[]\n")
-
-    def test_a_fork_is_ended_in_time(self):
-        runner = self.runner(self.script(
-            "import json, sys\nevent = json.load(sys.stdin)\nx = 1\nwhile x:\n    x += 1\n"), "2")
-        start = time.monotonic()
-        self.assertEqual(runner.ask({}, end=False), b"")  # never told the end: ended after 2 s
-        self.assertLess(time.monotonic() - start, 5)
-        start = time.monotonic()
-        self.assertEqual(runner.ask({}), b"")  # endless: ended after 2 s, or 5 s of the processor
-        self.assertLess(time.monotonic() - start, 5)
-        self.assertIsNone(runner.process.poll())
-
-    def test_a_fork_takes_5_seconds_of_the_processor_at_most(self):
-        runner = self.runner(self.script("x = 1\nwhile x:\n    x += 1\n"), "60")
-        start = time.monotonic()
-        self.assertEqual(runner.ask({}), b"")
-        self.assertLess(time.monotonic() - start, 9)
-        self.assertIsNone(runner.process.poll())
 
 
 GOOD = (HERE / "yo/ping/ping.py").read_text()
@@ -467,6 +436,8 @@ TOMLS = {
     "bridge to http": ("triggers", 'bridge = {client_id = "c", return_url = "http://example.com/a", help_url = "https://example.com/h", call_urls = [], key_header = "A"}\ntriggers'),
     "name": ('"PING"', '"YOGPT"'), "no name": ('"PING", "PINGTEST"', ""), "twice": ('"PINGTEST"', '"ping"'),
     "one name": ('["PING", "PINGTEST"]', '"PING"'), "type": ('"a"', "1"),
+    "external, not a word": ("triggers", 'external = "yes"\ntriggers'),
+    "bridge, not external": ("triggers", 'bridge = {client_id = "c", return_url = "https://example.com/a", help_url = "https://example.com/h", call_urls = [], key_header = "A"}\ntriggers'),
 }
 
 
