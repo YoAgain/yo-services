@@ -111,6 +111,23 @@ pub struct Kept {
     pub at: i64,
 }
 
+/// What a job changes of the book. On the mesh all of it goes with its claim's done, in one write (Oy spec 4.5): a
+/// crash or a takeover leaves all of it or none.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Changes {
+    pub user: String,
+    /// A Yo of a connected user, kept for the other side: its kind.
+    pub keep: Option<String>,
+    /// A reminder for the user at this time, instead of one that waits.
+    pub remind: Option<i64>,
+    /// Nothing of the user is left.
+    pub forget: bool,
+    /// A reminder's own job: its occurrence ends, or with `again` moves to that time.
+    pub occurrence: Option<Occurrence>,
+    pub again: Option<i64>,
+    pub now: i64,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Reminder {
     pub id: i64,
@@ -454,6 +471,22 @@ impl Book {
         self.db().query_row(query, [id], |r| r.get(0))
     }
 
+    /// On the mesh: a job's changes as state rows (`{key, value, version}`, each read now for compare and set) and
+    /// timer changes, for its claim's done.
+    pub fn job_writes(&self, changes: &Changes) -> Option<(Vec<serde_json::Value>, Vec<serde_json::Value>)> {
+        self.mesh.as_ref().map(|socket| mesh_book::job_writes(socket, changes))
+    }
+
+    /// The timer occurrence of a reminder job on the mesh.
+    pub fn occurrence(&self, id: i64) -> Option<Occurrence> {
+        self.occurrences().get(&id).cloned()
+    }
+
+    /// A reminder job on the mesh is over (what it changed went with its done): only forgotten here.
+    pub fn finished(&self, id: i64) {
+        self.occurrences().remove(&id);
+    }
+
     /// A reminder was sent.
     pub fn done(&self, id: i64, now: i64) -> rusqlite::Result<()> {
         if let Some(socket) = &self.mesh {
@@ -528,9 +561,11 @@ fn unremind(db: &Connection, bot: &str, user: &str) -> rusqlite::Result<()> {
 ///   req:LINK     {poll, salt, state, at, user, declined, code, code_at}   a request to connect
 ///   poll:HASH    LINK, code:HASH  LINK   the request a connect page or a code asks for
 ///   ureq:USER    [LINK]           the requests a user allowed
-///   kept:USER    [{id, kind, at}] what a connected user sent, the newest first
-///   rem:USER     DUE              a reminder waits (its timer: remind:USER)
-///   gone:USER    WHEN             disconnected then: no request of before is exchanged
+///   kept:USER    [{id, kind, at}] what a connected user sent, the newest first; each for 7 days (`tidy`)
+///   rem:USER     DUE              a reminder waits (its timer: remind:USER); gone a day after DUE at the latest
+///   gone:USER    WHEN             disconnected then: no request of before is exchanged; gone after REQUEST_S + CODE_S
+/// What a job changes of these (kept, reminded, forgotten, its own reminder ended) goes with its claim's done, in one
+/// write (`job_writes`).
 ///   salt                          what the other side's names of the users are made with
 mod mesh_book {
     use super::*;
@@ -843,8 +878,88 @@ mod mesh_book {
         set(socket, &format!("kept:{user}"), None);
     }
 
-    /// Requests that are over go.
+    /// A job's changes (`Changes`), as rows read now: what goes with its claim's done.
+    pub fn job_writes(socket: &Path, c: &Changes) -> (Vec<Value>, Vec<Value>) {
+        let user = &c.user;
+        let mut state = Vec::new();
+        let mut put = |key: String, version: i64, value: Option<Value>| {
+            state.push(json!({ "key": key, "value": value.map(|v| v.to_string()), "version": version }));
+        };
+        if c.forget || c.keep.is_some() {
+            let key = format!("kept:{user}");
+            let (old, version) = mesh::state(socket, &key);
+            if c.forget {
+                if old.is_some() {
+                    put(key, version, None);
+                }
+            } else if let Some(kind) = c.keep.as_ref().filter(|_| get(socket, &format!("conn:{user}")).is_some()) {
+                let mut list: Vec<Value> = old.as_ref().and_then(Value::as_array).cloned().unwrap_or_default();
+                list.retain(|k| k["at"].as_i64().is_some_and(|at| at > c.now - KEPT_S));
+                list.insert(0, json!({ "id": random_hex(8), "kind": kind, "at": c.now }));
+                list.truncate(ASKED as usize);
+                put(key, version, Some(Value::Array(list)));
+            }
+        }
+        let own = format!("remind:{user}");
+        if c.remind.is_some() || c.forget || c.occurrence.is_some() {
+            let key = format!("rem:{user}");
+            let (old, version) = mesh::state(socket, &key);
+            let due = old.as_ref().and_then(Value::as_i64);
+            let new = match (c.remind, &c.occurrence) {
+                (Some(at), _) => Some(Some(json!(at))),
+                _ if c.forget => due.map(|_| None),
+                // Its own reminder's marker only (one set meanwhile stays): gone, or moved with it.
+                (None, Some(o)) if due == Some(o.due_s) => Some(c.again.map(|at| json!(at))),
+                _ => None,
+            };
+            if let Some(new) = new {
+                put(key, version, new);
+            }
+        }
+        let mut timers = Vec::new();
+        if let Some(o) = &c.occurrence {
+            timers.push(json!({ "id": o.timer, "due": c.again.map(|at| at * 1000), "generation": o.generation }));
+        }
+        if let Some(at) = c.remind {
+            timers.push(json!({ "id": own, "due": at * 1000, "data": user }));
+        } else if c.forget && c.occurrence.as_ref().is_none_or(|o| o.timer != own) {
+            timers.push(json!({ "id": own, "due": null }));
+        }
+        (state, timers)
+    }
+
+    /// Requests that are over go; and what holds a user id past its time (YoIP §3.5): what a connected user sent after
+    /// `KEPT_S`, a reminder's marker once far too late, a disconnect's mark once no request of before can be exchanged.
     pub fn tidy(socket: &Path, now: i64) {
+        for name in mesh::keys(socket, "kept:") {
+            change(socket, &name, (), |old| {
+                let Some(list) = old.and_then(Value::as_array) else { return (None, ()) };
+                let fresh: Vec<Value> =
+                    list.iter().filter(|k| k["at"].as_i64().is_some_and(|at| at > now - KEPT_S)).cloned().collect();
+                match fresh.len() {
+                    n if n == list.len() => (None, ()),
+                    0 => (Some(None), ()),
+                    _ => (Some(Some(Value::Array(fresh))), ()),
+                }
+            });
+        }
+        for name in mesh::keys(socket, "rem:") {
+            change(socket, &name, (), |old| match old.and_then(Value::as_i64) {
+                Some(due) if due <= now - TOO_LATE_S => (Some(None), ()),
+                _ => (None, ()),
+            });
+        }
+        for name in mesh::keys(socket, "gone:") {
+            change(socket, &name, (), |old| match old.and_then(Value::as_i64) {
+                Some(at) if at + REQUEST_S + CODE_S < now => (Some(None), ()),
+                _ => (None, ()),
+            });
+        }
+        tidy_requests(socket, now);
+    }
+
+    /// Requests that are over go.
+    fn tidy_requests(socket: &Path, now: i64) {
         for name in mesh::keys(socket, "req:") {
             let gone = change(socket, &name, None, |old| match old {
                 Some(r) => {
@@ -1103,14 +1218,32 @@ mod on_a_mesh {
     use std::io::{Read, Write};
     use std::sync::Arc;
 
-    /// Each key's value (None: removed) and version.
+    /// Each key's value (None: removed) and version; and the timers, each `(due ms, generation, data)`.
     type Rows = HashMap<String, (Option<String>, i64)>;
+    type Timers = HashMap<String, (i64, i64, String)>;
+
+    /// The fake's whole state, for a test to look at.
+    #[derive(Default)]
+    struct Fake {
+        rows: Rows,
+        timers: Timers,
+        generation: i64,
+        /// Claims done: `id` → round.
+        done: HashMap<String, i64>,
+    }
 
     /// Oy's service socket as far as the book uses it: state with compare and set, timers taken and forgotten.
     fn oy() -> std::path::PathBuf {
+        oy_with().0
+    }
+
+    /// Oy's socket and what is behind it. `/claim/done` as Oy has it: the claim's round, every state row's version and
+    /// every timer's generation checked first, then all of it written, or nothing.
+    fn oy_with() -> (std::path::PathBuf, Arc<Mutex<Fake>>) {
         let path = std::env::temp_dir().join(format!("book-mesh-{}-{}.sock", std::process::id(), rand_n()));
         let listener = std::os::unix::net::UnixListener::bind(&path).unwrap();
-        let state: Arc<Mutex<Rows>> = Arc::default();
+        let fake: Arc<Mutex<Fake>> = Arc::default();
+        let state = fake.clone();
         std::thread::spawn(move || {
             for stream in listener.incoming().flatten() {
                 let mut stream = stream;
@@ -1135,8 +1268,63 @@ mod on_a_mesh {
                 let (head, body) = text.split_once("\r\n\r\n").unwrap_or((&text, ""));
                 let mut words = head.split(' ');
                 let (method, path) = (words.next().unwrap_or(""), words.next().unwrap_or(""));
-                let mut rows = state.lock().unwrap();
+                let mut fake = state.lock().unwrap();
+                let Fake { rows, timers, generation, done } = &mut *fake;
                 let (status, answer) = match (method, path) {
+                    ("POST", "/claim/done") => {
+                        let asked: serde_json::Value = serde_json::from_str(body).unwrap();
+                        let id = asked["id"].as_str().unwrap().to_owned();
+                        let empty = Vec::new();
+                        let changes = asked["state"].as_array().unwrap_or(&empty);
+                        let moves = asked["timers"].as_array().unwrap_or(&empty);
+                        let version = |key: &str| rows.get(key).map_or(0, |r| r.1);
+                        if done.contains_key(&id) {
+                            (409, serde_json::json!({ "lost": true }))
+                        } else if changes
+                            .iter()
+                            .any(|c| c["version"].as_i64() != Some(version(c["key"].as_str().unwrap())))
+                        {
+                            (412, serde_json::json!({}))
+                        } else if moves.iter().any(|t| {
+                            t["generation"]
+                                .as_i64()
+                                .is_some_and(|g| timers.get(t["id"].as_str().unwrap()).is_none_or(|x| x.1 != g))
+                        }) {
+                            (410, serde_json::json!({ "gone": true }))
+                        } else {
+                            for c in changes {
+                                let key = c["key"].as_str().unwrap().to_owned();
+                                let next = rows.get(&key).map_or(0, |r| r.1) + 1;
+                                rows.insert(key, (c["value"].as_str().map(str::to_owned), next));
+                            }
+                            for t in moves {
+                                let id = t["id"].as_str().unwrap().to_owned();
+                                match t["due"].as_i64() {
+                                    Some(due) => {
+                                        *generation += 1;
+                                        let data = t["data"].as_str().map(str::to_owned);
+                                        let data =
+                                            data.or_else(|| timers.get(&id).map(|x| x.2.clone())).unwrap_or_default();
+                                        timers.insert(id, (due, *generation, data));
+                                    }
+                                    None => drop(timers.remove(&id)),
+                                }
+                            }
+                            done.insert(id, asked["round"].as_i64().unwrap_or(0));
+                            (204, serde_json::Value::Null)
+                        }
+                    }
+                    ("PUT", p) if p.starts_with("/timers/") => {
+                        let asked: serde_json::Value = serde_json::from_str(body).unwrap();
+                        *generation += 1;
+                        let data = asked["data"].as_str().unwrap_or_default().to_owned();
+                        timers.insert(p[8..].to_owned(), (asked["due"].as_i64().unwrap(), *generation, data));
+                        (204, serde_json::Value::Null)
+                    }
+                    ("DELETE", p) if p.starts_with("/timers/") => {
+                        timers.remove(&p[8..]);
+                        (204, serde_json::Value::Null)
+                    }
                     ("GET", p) if p.starts_with("/state?prefix=") => {
                         let prefix = &p["/state?prefix=".len()..];
                         let keys: Vec<&String> =
@@ -1165,7 +1353,7 @@ mod on_a_mesh {
                 let _ = write!(stream, "HTTP/1.1 {status} X\r\ncontent-length: {}\r\n\r\n{body}", body.len());
             }
         });
-        path
+        (path, fake)
     }
 
     fn rand_n() -> u64 {
@@ -1229,5 +1417,133 @@ mod on_a_mesh {
         assert!(book.remembers("dave", now).unwrap());
         book.forget("dave").unwrap();
         assert!(!book.remembers("dave", now).unwrap());
+    }
+
+    fn value(fake: &Arc<Mutex<Fake>>, key: &str) -> Option<serde_json::Value> {
+        let fake = fake.lock().unwrap();
+        fake.rows.get(key).and_then(|r| r.0.as_deref()).map(|v| serde_json::from_str(v).unwrap())
+    }
+
+    /// A connected user, on a book of its own mesh.
+    fn connected(user: &str) -> (Book, Arc<Mutex<Fake>>) {
+        let (socket, fake) = oy_with();
+        let db = std::env::temp_dir().join(format!("book-mesh-{}-{}.sqlite", std::process::id(), rand_n()));
+        let mut book = Book::open(&db, "IFTTT").unwrap();
+        book.on_mesh(socket);
+        let conn = serde_json::json!({ "key": "00", "out": "o" }).to_string();
+        fake.lock().unwrap().rows.insert(format!("conn:{user}"), (Some(conn), 1));
+        (book, fake)
+    }
+
+    fn commit(book: &Book, claim: &str, changes: &Changes) -> crate::mesh::Done {
+        let (state, timers) = book.job_writes(changes).unwrap();
+        crate::mesh::done_job(book.mesh.as_ref().unwrap(), claim, 1, state, timers)
+    }
+
+    #[test]
+    fn a_job_s_changes_go_with_its_done_or_not_at_all() {
+        use crate::mesh::Done;
+        let (book, fake) = connected("erin");
+        let now = crate::executor::now();
+        let changes =
+            Changes { user: "erin".into(), keep: Some("yo".into()), remind: Some(now + 60), now, ..Changes::default() };
+        // The instance dies after reading, before its done: nothing of the job is there.
+        let _ = book.job_writes(&changes).unwrap();
+        assert_eq!((value(&fake, "kept:erin"), value(&fake, "rem:erin")), (None, None));
+        assert!(fake.lock().unwrap().timers.is_empty());
+        // Another instance takes the Yo over and does it: all of it, at once.
+        assert_eq!(commit(&book, "CLAIM", &changes), Done::Committed);
+        assert_eq!(value(&fake, "kept:erin").unwrap().as_array().unwrap().len(), 1);
+        assert_eq!(value(&fake, "rem:erin"), Some(serde_json::json!(now + 60)));
+        assert_eq!(fake.lock().unwrap().timers["remind:erin"].0, (now + 60) * 1000);
+        // The first one comes back and writes what it read before: refused, nothing twice.
+        let (state, timers) = (
+            vec![serde_json::json!({ "key": "kept:erin", "value": "[]", "version": 0 })],
+            vec![serde_json::json!({ "id": "remind:erin", "due": 1, "data": "erin" })],
+        );
+        let stale = crate::mesh::done_job(book.mesh.as_ref().unwrap(), "OTHER", 1, state, timers);
+        assert_eq!(stale, Done::Moved);
+        assert_eq!(value(&fake, "kept:erin").unwrap().as_array().unwrap().len(), 1, "kept once");
+        // The same claim again (a done of unknown outcome, replayed): Oy has it done, nothing changes.
+        assert_eq!(commit(&book, "CLAIM", &changes), Done::Lost);
+        assert_eq!(value(&fake, "kept:erin").unwrap().as_array().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_reminder_ends_or_moves_with_its_own_done() {
+        use crate::mesh::Done;
+        let (book, fake) = connected("finn");
+        let now = crate::executor::now();
+        let set = Changes { user: "finn".into(), remind: Some(now), now, ..Changes::default() };
+        assert_eq!(commit(&book, "C1", &set), Done::Committed);
+        let generation = fake.lock().unwrap().timers["remind:finn"].1;
+        let occurrence = Occurrence { timer: "remind:finn".into(), generation, claim: "C2".into(), due_s: now };
+        // Its script failed: moved on, marker and timer in the one write.
+        let again = Changes {
+            user: "finn".into(),
+            occurrence: Some(occurrence.clone()),
+            again: Some(now + 600),
+            now,
+            ..Changes::default()
+        };
+        assert_eq!(commit(&book, "C2", &again), Done::Committed);
+        assert_eq!(value(&fake, "rem:finn"), Some(serde_json::json!(now + 600)));
+        let (due, generation, data) = fake.lock().unwrap().timers["remind:finn"].clone();
+        assert_eq!((due, data.as_str()), ((now + 600) * 1000, "finn"));
+        // The next occurrence is sent: both gone at once.
+        let occurrence = Occurrence { generation, due_s: now + 600, claim: "C3".into(), ..occurrence };
+        let sent = Changes { user: "finn".into(), occurrence: Some(occurrence.clone()), now, ..Changes::default() };
+        assert_eq!(commit(&book, "C3", &sent), Done::Committed);
+        assert_eq!(value(&fake, "rem:finn"), None);
+        assert!(fake.lock().unwrap().timers.is_empty());
+        // An occurrence replaced meanwhile (a new reminder): its old job changes nothing.
+        assert_eq!(commit(&book, "C4", &set), Done::Committed);
+        assert_eq!(commit(&book, "C5", &sent), Done::Lost);
+        assert_eq!(value(&fake, "rem:finn"), Some(serde_json::json!(now)));
+    }
+
+    #[test]
+    fn forgetting_takes_all_of_the_user_in_one_write() {
+        let (book, fake) = connected("gina");
+        let now = crate::executor::now();
+        let set =
+            Changes { user: "gina".into(), keep: Some("yo".into()), remind: Some(now + 60), now, ..Changes::default() };
+        commit(&book, "C1", &set);
+        let forget = Changes { user: "gina".into(), forget: true, now, ..Changes::default() };
+        assert_eq!(commit(&book, "C2", &forget), crate::mesh::Done::Committed);
+        assert_eq!((value(&fake, "kept:gina"), value(&fake, "rem:gina")), (None, None));
+        assert!(fake.lock().unwrap().timers.is_empty());
+    }
+
+    #[test]
+    fn nothing_holds_a_user_id_past_its_time() {
+        let (book, fake) = connected("hank");
+        let now = crate::executor::now();
+        let old = serde_json::json!([{ "id": "a", "kind": "yo", "at": now - 10 }, { "id": "b", "kind": "yo", "at": now - KEPT_S - 1 }]);
+        let rows = [
+            ("kept:hank", old.to_string()),
+            ("kept:ivy", serde_json::json!([{ "id": "c", "kind": "yo", "at": now - KEPT_S - 5 }]).to_string()),
+            ("rem:jon", (now - TOO_LATE_S - 1).to_string()),
+            ("rem:kim", (now + 60).to_string()),
+            ("gone:lou", (now - REQUEST_S - CODE_S - 1).to_string()),
+            ("gone:max", (now - 5).to_string()),
+        ];
+        for (key, v) in rows {
+            fake.lock().unwrap().rows.insert(key.into(), (Some(v), 1));
+        }
+        book.tidy(now).unwrap();
+        assert_eq!(value(&fake, "kept:hank").unwrap().as_array().unwrap().len(), 1, "only what is within 7 days");
+        for gone in ["kept:ivy", "rem:jon", "gone:lou"] {
+            assert_eq!(value(&fake, gone), None, "{gone}");
+        }
+        for stays in ["rem:kim", "gone:max", "conn:hank"] {
+            assert!(value(&fake, stays).is_some(), "{stays}");
+        }
+        // A disconnect leaves only its mark, and that goes once no request of before can be exchanged.
+        assert!(book.disconnect("hank").unwrap());
+        assert_eq!((value(&fake, "conn:hank"), value(&fake, "kept:hank")), (None, None));
+        assert!(value(&fake, "gone:hank").is_some());
+        book.tidy(now + REQUEST_S + CODE_S + 2).unwrap();
+        assert_eq!(value(&fake, "gone:hank"), None);
     }
 }

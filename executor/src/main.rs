@@ -118,7 +118,7 @@ fn main() {
     // On an Oy mesh the other side's calls come as web calls through any node (Oy spec 4.5), not the entrance.
     if let (Some(socket), true) = (mesh::socket(), executor.partner.is_some()) {
         let executor = executor.clone();
-        std::thread::spawn(move || mesh::hooks(&socket, move |call| partner::hooked(&executor, call)));
+        std::thread::spawn(move || mesh::hooks(&socket, move |call, claim| partner::hooked(&executor, call, claim)));
     } else if executor.partner.is_some() {
         let listener = partner::listen(Path::new(&env("SERVICES_SOCKET")))
             .unwrap_or_else(|e| fail(1, &format!("SERVICES_SOCKET: {e}")));

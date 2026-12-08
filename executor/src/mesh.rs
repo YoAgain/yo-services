@@ -90,6 +90,31 @@ pub fn done_with(socket: &Path, id: &str, round: i64, timers: Value) -> bool {
     ask(socket, "POST", "/claim/done", Some(&json!({ "id": id, "round": round, "timers": timers }))).0 == 204
 }
 
+/// What became of a job's done write.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Done {
+    /// Done, with all of its changes.
+    Committed,
+    /// Another instance's round took it over, or its reminder was replaced meanwhile: nothing of it.
+    Lost,
+    /// A state row moved meanwhile: read again and write again.
+    Moved,
+    /// Over the service's limits: nothing of it.
+    Full,
+}
+
+/// The claim marked done with the job's state changes (`{key, value, version}`, a value as JSON text or null) and
+/// timer changes, all in one write (Oy spec 4.5): all of it, or nothing.
+pub fn done_job(socket: &Path, id: &str, round: i64, state: Vec<Value>, timers: Vec<Value>) -> Done {
+    let body = json!({ "id": id, "round": round, "state": state, "timers": timers });
+    match ask(socket, "POST", "/claim/done", Some(&body)).0 {
+        204 => Done::Committed,
+        412 => Done::Moved,
+        507 => Done::Full,
+        _ => Done::Lost,
+    }
+}
+
 /// A state row (Oy spec 4.5): its value and version (0: never written).
 pub fn state(socket: &Path, key: &str) -> (Option<Value>, i64) {
     let (status, answer) = ask(socket, "GET", &format!("/state/{key}"), None);
@@ -146,9 +171,33 @@ pub fn due(socket: &Path) -> Vec<Value> {
     }
 }
 
+/// A web call's claim, done once: by its job with the job's changes (`done_with`), or after its answer (`done`).
+pub struct Claim {
+    pub socket: PathBuf,
+    pub id: String,
+    pub round: i64,
+    done: std::sync::Mutex<Option<bool>>,
+}
+
+impl Claim {
+    pub fn new(socket: &Path, id: &str, round: i64) -> Claim {
+        Claim { socket: socket.to_owned(), id: id.to_owned(), round, done: std::sync::Mutex::new(None) }
+    }
+
+    /// Done by `write` (the done write itself), unless it was done already: whether it is this round's.
+    pub fn done_with(&self, write: impl FnOnce() -> Done) -> bool {
+        let mut done = self.done.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        *done.get_or_insert_with(|| write() == Done::Committed)
+    }
+
+    pub fn done(&self) -> bool {
+        self.done_with(|| if done(&self.socket, &self.id, self.round) { Done::Committed } else { Done::Lost })
+    }
+}
+
 /// Web calls to this service at this node (`/v1/svc/NAME/hook/…`), each answered by `answer` once its claim is done:
 /// runs until the process ends.
-pub fn hooks(socket: &Path, answer: impl Fn(&Value) -> Value + Send + Sync + 'static) -> ! {
+pub fn hooks(socket: &Path, answer: impl Fn(&Value, &std::sync::Arc<Claim>) -> Value + Send + Sync + 'static) -> ! {
     use std::sync::atomic::{AtomicUsize, Ordering};
     // Each call in a thread of its own (a connect page's waits 18 s), 16 at once; more wait at Oy.
     let answer = std::sync::Arc::new(answer);
@@ -165,8 +214,9 @@ pub fn hooks(socket: &Path, answer: impl Fn(&Value) -> Value + Send + Sync + 'st
         let (id, socket, answer, running) = (id.to_owned(), socket.to_owned(), answer.clone(), running.clone());
         running.fetch_add(1, Ordering::SeqCst);
         std::thread::spawn(move || {
-            let mut reply = answer(&call);
-            if done(&socket, &id, round) {
+            let claim = std::sync::Arc::new(Claim::new(&socket, &id, round));
+            let mut reply = answer(&call, &claim);
+            if claim.done() {
                 reply["round"] = json!(round);
                 ask(&socket, "POST", &format!("/hook/{id}"), Some(&reply));
             }

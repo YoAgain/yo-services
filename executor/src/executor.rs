@@ -1,7 +1,7 @@
 //! The executor: takes what comes for one account, starts the script for each, asks the gatekeeper what of its answer
 //! goes, does it, and keeps the book. The script decides nothing but the answer, and never learns whom it is for.
 
-use crate::book::{Book, Reminder};
+use crate::book::{Book, Changes, Reminder};
 use crate::gatekeeper::{action, Action, Asked, Header, Limits, Trigger, Verdict};
 use crate::partner::{Call, Partner};
 use crate::script::Script;
@@ -289,7 +289,13 @@ impl Executor {
     }
 
     /// The other side called, for `user` or for nobody: what it gets back.
-    pub fn called(&self, call: Call, user: Option<String>) -> Result<(u16, Value), u16> {
+    /// On the mesh (`claim`): what it changes of the book goes with the claim's done, before anything is sent.
+    pub fn called(
+        &self,
+        call: Call,
+        user: Option<String>,
+        claim: Option<&crate::mesh::Claim>,
+    ) -> Result<(u16, Value), u16> {
         let user = user.unwrap_or_default();
         if !user.is_empty() && !self.serves(&user) {
             return Err(401);
@@ -308,7 +314,18 @@ impl Executor {
             timer: None,
         };
         let done = self.answer(&job).and_then(|actions| {
-            self.act(&job, None, &actions)?;
+            match claim {
+                Some(claim) => {
+                    let forget = !job.user.is_empty() && actions.contains(&Action::Forget);
+                    let changes = Changes { user: job.user.clone(), forget, now: now(), ..Changes::default() };
+                    if !claim.done_with(|| self.commit(&claim.socket, &claim.id, claim.round, &changes)) {
+                        // Another round's: it answers, nothing goes from here.
+                        return Err(Failure { code: 1, retryable: true });
+                    }
+                    self.act(&job, None, &actions, true)?;
+                }
+                None => self.act(&job, None, &actions, false)?,
+            }
             Ok(actions.into_iter().find_map(|a| {
                 if let Action::Reply(status, json) = a {
                     Some((status, json))
@@ -374,23 +391,29 @@ impl Executor {
             Trigger::Yo if !matches!(job.kind.as_str(), "probe" | "wait") => self.book.received(job.at).ok(),
             _ => None,
         };
-        if let (Some(row), false, Some(_)) = (came, job.group(), self.out(job)) {
-            let _ = self.book.keep(row, &job.user, &job.kind);
+        // A Yo of a connected user is kept with them: in the SQLite book now, on the mesh with the job's done.
+        let keep = came.filter(|_| !job.group() && self.out(job).is_some()).map(|_| job.kind.clone());
+        if let (Some(row), Some(kind), None) = (came, &keep, &claimed) {
+            let _ = self.book.keep(row, &job.user, kind);
         }
         // The claim is renewed while the script thinks (it may take up to its 45 s), so no other instance takes it over.
         let answered = match &claimed {
             Some((socket, id, round)) => crate::mesh::renewing(socket, id, *round, || self.answer(job)),
             None => self.answer(job),
         };
-        let done = answered.and_then(|actions| match &claimed {
-            // Done before anything goes: a round taken over meanwhile sends nothing.
-            Some((socket, id, round)) if !crate::mesh::done_with(socket, id, *round, Self::ends(job)) => Ok(()),
-            _ => self.act(job, came, &actions),
-        });
+        let done = match &claimed {
+            Some((socket, id, round)) => {
+                self.finish(job, (socket.as_path(), id.as_str(), *round), came, keep, answered)
+            }
+            None => answered.and_then(|actions| self.act(job, came, &actions, false)),
+        };
         match (&done, job.reminder) {
+            // On the mesh a reminder's occurrence went with its claim's done, or moved on with it (`finish`).
+            (_, Some(id)) if claimed.is_some() => {
+                self.book.finished(id);
+                locked(&self.under_way).remove(&id);
+            }
             (Ok(()), Some(id)) if self.book.done(id, now()).is_ok() => drop(locked(&self.under_way).remove(&id)),
-            // On the mesh its occurrence ended with the claim: set again, not lost.
-            (Err(_), Some(id)) if claimed.is_some() => self.book.again(id, now()),
             _ => self.put_off(job),
         }
         if let Err(failure) = done {
@@ -399,19 +422,72 @@ impl Executor {
         }
     }
 
+    /// A claimed job on the mesh: what it changes of the book (kept, reminded, forgotten, its own reminder ended) goes
+    /// with its claim's done, in one write (Oy spec 4.5); only then is anything sent. A round taken over meanwhile
+    /// changes and sends nothing. A reminder whose script failed moves on 10 minutes, in that same one write.
+    fn finish(
+        &self,
+        job: &Job,
+        (socket, id, round): (&std::path::Path, &str, i64),
+        came: Option<i64>,
+        keep: Option<String>,
+        answered: Result<Vec<Action>, Failure>,
+    ) -> Result<(), Failure> {
+        let occurrence = job.reminder.and_then(|r| self.book.occurrence(r));
+        let mut changes =
+            Changes { user: job.user.clone(), keep, occurrence: occurrence.clone(), now: now(), ..Changes::default() };
+        let actions = match answered {
+            Ok(actions) if !self.forgotten(job) => actions,
+            Ok(_) => return Err(Failure { code: 1, retryable: false }),
+            Err(failure) => {
+                if occurrence.is_some() {
+                    changes.keep = None;
+                    changes.again = Some(changes.now + AGAIN.as_secs() as i64);
+                    self.commit(socket, id, round, &changes);
+                }
+                return Err(failure);
+            }
+        };
+        changes.forget = actions.contains(&Action::Forget);
+        changes.remind = came.and(actions.iter().find_map(|a| match a {
+            Action::Remind(due) => Some(*due),
+            _ => None,
+        }));
+        if self.commit(socket, id, round, &changes) != crate::mesh::Done::Committed {
+            return Ok(());
+        }
+        let acted = self.act(job, came, &actions, true);
+        // Sent after the done: one that fails now is set again outside the job (its occurrence ended with it).
+        if let (Err(_), Some(id)) = (&acted, job.reminder) {
+            self.book.again(id, now());
+        }
+        acted
+    }
+
+    /// The done write of a claim with the job's changes, read anew while a row moves meanwhile. Over the service's
+    /// limits the claim is still done (its answer goes), without what it would keep.
+    fn commit(&self, socket: &std::path::Path, id: &str, round: i64, changes: &Changes) -> crate::mesh::Done {
+        use crate::mesh::Done;
+        for _ in 0..8 {
+            let Some((state, timers)) = self.book.job_writes(changes) else { return Done::Lost };
+            match crate::mesh::done_job(socket, id, round, state, timers.clone()) {
+                Done::Moved => continue,
+                Done::Full => {
+                    eprintln!("the shared state is full: a job's changes are not kept");
+                    let ends: Vec<_> = timers.into_iter().filter(|t| !t["generation"].is_null()).collect();
+                    return crate::mesh::done_job(socket, id, round, Vec::new(), ends);
+                }
+                done => return done,
+            }
+        }
+        Done::Lost
+    }
+
     /// What Oy needs to know of a job's trigger to claim it: the Yo's inbox id, or the reminder's occurrence.
     fn trigger(&self, job: &Job) -> serde_json::Value {
         match &job.timer {
             Some((id, generation)) => json!({ "timer": { "id": id, "generation": generation } }),
             None => json!({ "inbox": job.inbox }),
-        }
-    }
-
-    /// A reminder's occurrence ends with its claim's done write.
-    fn ends(job: &Job) -> serde_json::Value {
-        match &job.timer {
-            Some((id, generation)) => json!([{ "id": id, "due": null, "generation": generation }]),
-            None => json!([]),
         }
     }
 
@@ -482,8 +558,9 @@ impl Executor {
         })
     }
 
-    /// Sends first, then writes the book: what fails and is tried again leaves no reminder behind.
-    fn act(&self, job: &Job, came: Option<i64>, actions: &[Action]) -> Result<(), Failure> {
+    /// Sends first, then writes the book: what fails and is tried again leaves no reminder behind. `written`: the
+    /// book's part went with the claim's done already (on the mesh).
+    fn act(&self, job: &Job, came: Option<i64>, actions: &[Action], written: bool) -> Result<(), Failure> {
         // Forgotten while the script was asked.
         if self.forgotten(job) {
             return Err(Failure { code: 1, retryable: false });
@@ -495,7 +572,7 @@ impl Executor {
                 send => self.send(job, send)?,
             }
         }
-        for action in actions {
+        for action in actions.iter().filter(|_| !written) {
             let written = match action {
                 Action::Forget => self.book.forget(&job.user),
                 Action::Remind(due) => came.map_or(Ok(()), |row| self.book.remind(row, &job.user, *due)),

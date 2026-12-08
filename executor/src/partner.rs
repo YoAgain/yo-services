@@ -144,7 +144,7 @@ pub fn answer(executor: &Executor, asked: Asked) -> Option<Answer> {
 
 /// A web call as Oy hands it on (Oy spec 4.5), answered as the entrance answers it: the connect page's `allowed`
 /// waits up to 18 s for the user, its preflight is answered here, the rest goes to `answer`.
-pub fn hooked(executor: &Executor, call: &Value) -> Value {
+pub fn hooked(executor: &Executor, call: &Value, claim: &std::sync::Arc<crate::mesh::Claim>) -> Value {
     let text = |key: &str| call[key].as_str().unwrap_or_default().to_owned();
     let (method, path) = (text("method"), text("path"));
     let headers: std::collections::HashMap<String, String> = call["headers"]
@@ -192,6 +192,7 @@ pub fn hooked(executor: &Executor, call: &Value) -> Value {
         body: body.clone(),
         form: form.clone(),
         until_ms: crate::executor::now_ms() + 15_000,
+        claim: Some(claim.clone()),
     };
     let answer = loop {
         let Some(answer) = answer(executor, asked()) else {
@@ -299,9 +300,8 @@ fn called(executor: &Executor, partner: &Partner, asked: Asked) -> Answer {
         _ => return refused(400, "Not a JSON object"),
     };
     let Some(id) = random() else { return refused(500, "Failed") };
-    match executor
-        .called(Call { id, method: asked.method, path: asked.path, body, keyed, until_ms: asked.until_ms }, user)
-    {
+    let call = Call { id, method: asked.method, path: asked.path, body, keyed, until_ms: asked.until_ms };
+    match executor.called(call, user, asked.claim.as_deref()) {
         Ok((status, body)) => Answer::new(status, body),
         // Not to be tried again.
         Err(400) => Answer::new(400, json!({ "errors": [{ "status": "SKIP", "message": "Failed" }] })),
