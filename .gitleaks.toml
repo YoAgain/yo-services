@@ -1,7 +1,8 @@
 [extend]
 useDefault = true
 
-# Cargo.lock holds crate checksums (sha256 of published crates), never a secret.
+# Cargo.lock held crate checksums (sha256 of published crates), never a secret; the file is gone since v0.2.0, the
+# allowlist stays for scans of the history.
 [[allowlists]]
 description = "crate checksums"
 paths = ['''^executor/Cargo\.lock$''']

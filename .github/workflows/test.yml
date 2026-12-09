@@ -2,9 +2,23 @@ name: test
 on: [push, pull_request]
 permissions:
   contents: read
+env:
+  # The Oy the definitions are checked against (OY_BIN in test.py): the release live runs; its oy pinned by sha256 here.
+  OY_VERSION: v0.6.20
+  OY_SHA256: 42bc76846155330055ed0f0269bb18ca7c99bbe5cb21fab2f1d74d8a93d174a6
 jobs:
   test:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - run: python3 -m venv /tmp/py && /tmp/py/bin/pip install pillow && /tmp/py/bin/python -B test.py
+      - name: oy ${{ env.OY_VERSION }} (its pinned sha256, and the release's SHA256SUMS)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/oy && cd /tmp/oy
+          gh release download "$OY_VERSION" -R chriopter/Oy -p oy -p SHA256SUMS
+          grep ' oy$' SHA256SUMS | sha256sum -c -
+          echo "$OY_SHA256  oy" | sha256sum -c -
+          chmod 0755 oy && ./oy --version
+      - run: python3 -m venv /tmp/py && /tmp/py/bin/pip install pillow && OY_BIN=/tmp/oy/oy /tmp/py/bin/python -B test.py
