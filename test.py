@@ -19,7 +19,7 @@ import unittest
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-SERVICES = [HERE / "template/template.py", *sorted(p.with_suffix(".py") for p in HERE.glob("*/*/*.toml"))]
+SERVICES = [HERE / "_template/_template.py", *sorted(p.with_suffix(".py") for p in HERE.glob("*/*/*.toml"))]
 FIELDS = {"names": list, "about": str, "triggers": list}
 BRIDGE = {"client_id": str, "return_url": str, "help_url": str, "call_urls": list, "key_header": str}
 NOW = 1_800_000_000
@@ -217,7 +217,9 @@ def events(toml):
 def prove(path):
     """A service, all of it: raises Bad."""
     toml = settings(path)
-    need(toml["names"][0].lower() == path.stem and path.parent.name == path.stem, "folder and files are named after the bot")
+    # _template is named _… so it is never a service; its bot's name is the rest (a Yo name never begins with _).
+    need(toml["names"][0].lower() == path.stem.removeprefix("_") and path.parent.name == path.stem,
+         "folder and files are named after the bot")
     need(path.exists(), "no script")
     read(path.read_text())
     for event in events(toml):
@@ -243,7 +245,7 @@ class Services(unittest.TestCase):
     def test_nothing_else_lies_around(self):
         folders = {path.parent for path in SERVICES}
         services = (f for f in HERE.glob("*/*") if f.is_dir() and not f.parts[-2].startswith("."))
-        for folder in [HERE / "template", *services]:
+        for folder in [HERE / "_template", *services]:
             with self.subTest(folder.name):
                 self.assertIn(folder, folders)
                 names = {f.name for f in folder.iterdir()} - {"assets", "README.md", "logo.png", "flow.png"}

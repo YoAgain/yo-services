@@ -60,7 +60,9 @@ remembers (connections, reminders, web calls of a bridge) is shared by the whole
 
 ## Build one
 
-Copy [template](template): `template.toml` says what it may do, `template.py` does it, `assets/` holds its pictures.
+Copy [_template](_template) to `GROUP/NAME/` and rename its files to `NAME.toml` and `NAME.py`: the TOML says what it may
+do, the script does it, `assets/` holds its pictures. A folder named `_…` is never a service (Oy and oy-deploy refuse
+it), so `_template` is never deployed.
 `python3 test.py` checks it (with `OY_BIN`, an `oy`, also as Oy runs it). All fields are required but `external`.
 
 | | |
