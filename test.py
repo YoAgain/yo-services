@@ -4,6 +4,7 @@ import base64
 import concurrent.futures
 import itertools
 import json
+import math
 import os
 import re
 import resource
@@ -53,6 +54,14 @@ def settings(path):
     # `external`: it has an address from outside (Oy's /v1/svc/NAME/hook/…, api.justyo.app/NAME/…); optional.
     external = toml.pop("external", False)
     need(isinstance(external, bool), "external: true or false")
+    burst = toml.pop("burst", None)
+    per_second = toml.pop("per_second", None)
+    if burst is not None:
+        need(not isinstance(burst, bool) and isinstance(burst, (int, float)) and math.isfinite(burst) and 1 <= burst <= 1000,
+             "burst: 1..=1000")
+    if per_second is not None:
+        need(not isinstance(per_second, bool) and isinstance(per_second, (int, float)) and math.isfinite(per_second)
+             and 0.01 <= per_second <= 1000, "per_second: 0.01..=1000")
     need({k: type(v) for k, v in toml.items()} == FIELDS, "the fields, no more")
     names = toml["names"]
     need(names and all(isinstance(name, str) and re.fullmatch(r"[A-Za-z0-9._]{1,32}", name) for name in names), "names")
@@ -440,6 +449,10 @@ TOMLS = {
     "one name": ('["PING", "PINGTEST"]', '"PING"'), "type": ('"a"', "1"),
     "external, not a word": ("triggers", 'external = "yes"\ntriggers'),
     "bridge, not external": ("triggers", 'bridge = {client_id = "c", return_url = "https://example.com/a", help_url = "https://example.com/h", call_urls = [], key_header = "A"}\ntriggers'),
+    "burst too low": ("triggers", "burst = 0\ntriggers"),
+    "burst bool": ("triggers", "burst = true\ntriggers"),
+    "per_second too low": ("triggers", "per_second = 0.001\ntriggers"),
+    "per_second too high": ("triggers", "per_second = 1001\ntriggers"),
 }
 
 

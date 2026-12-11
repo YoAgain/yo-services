@@ -1,3 +1,5 @@
-names    = ["PING"]
-about    = "Sends back what you send."
-triggers = ["yo"]
+names      = ["PING"]
+about      = "Sends back what you send."
+triggers   = ["yo"]
+burst      = 12
+per_second = 5
