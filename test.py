@@ -301,8 +301,11 @@ class Services(unittest.TestCase):
         self.assertEqual(ask("POST test/setup", **own, test="T")[0]["reply"]["data"]["accessToken"], "T")
         self.assertEqual(ask("DELETE triggers/you_yo_ifttt/trigger_identity/x", out=None), [{"reply": {}}])
         for call in ("GET user/info", "POST triggers/you_yo_ifttt", "POST actions/yo_me"):
-            answer = ask(call, **own)[0]
+            answer = ask(call, out=None, keyed=False)[0]
             self.assertEqual((answer["status"], set(answer["reply"])), (401, {"errors"}))
+        self.assertEqual(ask("GET user/info", **own)[0]["reply"]["data"], {"id": "test", "name": "Yo"})
+        self.assertEqual(len(ask("POST triggers/you_yo_ifttt", **own)[0]["reply"]["data"]), 3)
+        self.assertEqual(ask("POST actions/yo_me", **own, body={"actionFields": {}}), [{"reply": {"data": [{"id": "CALL"}]}}])
         self.assertEqual(ask("GET other")[0]["status"], 404)
         for body in ({}, {"actionFields": None}, {"actionFields": []}, {"actionFields": {"photo_url": 1}}):
             self.assertEqual([a.get("status") for a in ask("POST actions/yo_me", body=body)], [400])

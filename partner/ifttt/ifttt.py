@@ -11,10 +11,10 @@ SAMPLE = "https://raw.githubusercontent.com/YoAgain/yo-services/main/partner/ift
 KINDS = {"picture": "photo"}
 
 
-def yos(event):
+def yos(event, out):
     """The user's Yos to IFTTT, newest first."""
     sent = event["yos"]
-    if event["out"] == "test":                # IFTTT's own tests want three
+    if out == "test":                         # IFTTT's own tests want three
         sent = [{"id": f"test{n}", "kind": "yo", "at": 1_700_000_000 + n} for n in (3, 2, 1)]
     limit = event["body"].get("limit")
     if type(limit) is not int:
@@ -46,20 +46,25 @@ def called(event):
         return [{"reply": {}}]
     if call not in ("GET user/info", f"POST triggers/{TRIGGER}", f"POST actions/{ACTION}"):
         return refuse(404, "Not found")
-    if not event["out"]:
+    # IFTTT's modular_auth_flow endpoint tester sends IFTTT-Service-Key without Authorization.
+    out = event["out"] or ("test" if event["keyed"] else None)
+    if not out:
         return refuse(401, "Not connected")
     if call == "GET user/info":
-        return [{"reply": {"data": {"id": event["out"], "name": "Yo"}}}]
+        return [{"reply": {"data": {"id": out, "name": "Yo"}}}]
     if call == f"POST triggers/{TRIGGER}":
-        return [{"reply": {"data": yos(event)}}]
+        return [{"reply": {"data": yos(event, out)}}]
     fields = event["body"].get("actionFields")
     if not isinstance(fields, dict):
         return refuse(400, "No actionFields")
     url = fields.get("photo_url")
     if url is not None and not isinstance(url, str):
         return refuse(400, "photo_url: text", status="SKIP")
+    reply = {"reply": {"data": [{"id": event["id"]}]}}
+    if not event["out"]:
+        return [reply]
     send = {"send": "picture", "url": url} if url else {"send": "yo"}
-    return [send, {"reply": {"data": [{"id": event["id"]}]}}]
+    return [send, reply]
 
 
 event = json.load(sys.stdin)
