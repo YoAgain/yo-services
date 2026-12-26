@@ -63,7 +63,7 @@ remembers (connections, reminders, web calls of a bridge) is shared by the whole
 Copy [_template](_template) to `GROUP/NAME/` and rename its files to `NAME.toml` and `NAME.py`: the TOML says what it may
 do, the script does it, `assets/` holds its pictures. A folder named `_…` is never a service (Oy and oy-deploy refuse
 it), so `_template` is never deployed.
-`python3 test.py` checks it (with `OY_BIN`, an `oy`, also as Oy runs it). All fields are required but `external`.
+`python3 test.py` checks it (with `OY_BIN`, an `oy`, also as Oy runs it). All fields are required but `external` and `awake`.
 
 | | |
 |---|---|
@@ -72,6 +72,7 @@ it), so `_template` is never deployed.
 | `triggers` | `"yo"`: answers a Yo, remembers nobody |
 | | `"cron"`: one reminder per Yo, remembers who until then |
 | `external` | Optional, `true`: it has an address from outside, `api.justyo.app/NAME/…` |
+| `awake` | Optional, `true`: it never sleeps, so its first answer after a quiet while is fast too; about 9 MB a node. Only once every node runs Oy 0.10.1: an older one refuses the definition |
 
 Only of a service that users connect with another one, with `external = true`, as `[bridge]`, all five:
 

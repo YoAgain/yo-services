@@ -4,8 +4,8 @@ permissions:
   contents: read
 env:
   # The Oy the definitions are checked against (OY_BIN in test.py): the release live runs; its oy pinned by sha256 here.
-  OY_VERSION: v0.7.4
-  OY_SHA256: dd3ef0c8f5f83242e9e0571e44f7511705d815e629b17d1a492c0c31b21617ba
+  OY_VERSION: v0.10.1
+  OY_SHA256: 51188a3fc9cc74f934800b03946580aed5c2210c2acca465f60df3c43165e176
 jobs:
   test:
     runs-on: ubuntu-latest

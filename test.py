@@ -54,6 +54,8 @@ def settings(path):
     # `external`: it has an address from outside (Oy's /v1/svc/NAME/hook/…, api.justyo.app/NAME/…); optional.
     external = toml.pop("external", False)
     need(isinstance(external, bool), "external: true or false")
+    # `awake`: it never sleeps (Oy from 0.10.1; an older one refuses the definition); optional.
+    need(isinstance(toml.pop("awake", False), bool), "awake: true or false")
     burst = toml.pop("burst", None)
     per_second = toml.pop("per_second", None)
     if burst is not None:
@@ -452,6 +454,7 @@ TOMLS = {
     "one name": ('["PING", "PINGTEST"]', '"PING"'), "type": ('"a"', "1"),
     "external, not a word": ("triggers", 'external = "yes"\ntriggers'),
     "bridge, not external": ("triggers", 'bridge = {client_id = "c", return_url = "https://example.com/a", help_url = "https://example.com/h", call_urls = [], key_header = "A"}\ntriggers'),
+    "awake, not a word": ("triggers", 'awake = "yes"\ntriggers'),
     "burst too low": ("triggers", "burst = 0\ntriggers"),
     "burst bool": ("triggers", "burst = true\ntriggers"),
     "per_second too low": ("triggers", "per_second = 0.001\ntriggers"),

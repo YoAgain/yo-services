@@ -3,3 +3,4 @@ about      = "Sends back what you send."
 triggers   = ["yo"]
 burst      = 12
 per_second = 5
+awake      = true
