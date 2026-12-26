@@ -7,6 +7,7 @@ import sys
 from datetime import datetime, timezone
 
 TRIGGER, ACTION = "you_yo_ifttt", "yo_me"
+SAMPLE = "https://raw.githubusercontent.com/YoAgain/yo-services/main/partner/ifttt/assets/sample.jpg"
 KINDS = {"picture": "photo"}
 
 
@@ -39,7 +40,7 @@ def called(event):
             return [{"reply": {}}]
         if not event["test"]:
             return refuse(503, "No test account")
-        samples = {"triggers": {TRIGGER: {}}, "actions": {ACTION: {"photo_url": ""}}}
+        samples = {"triggers": {TRIGGER: {}}, "actions": {ACTION: {"photo_url": SAMPLE}}}
         return [{"reply": {"data": {"accessToken": event["test"], "samples": samples}}}]
     if call.startswith(f"DELETE triggers/{TRIGGER}/trigger_identity/"):
         return [{"reply": {}}]
