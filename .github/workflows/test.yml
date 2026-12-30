@@ -3,7 +3,7 @@ on: [push, pull_request]
 permissions:
   contents: read
 env:
-  # The Oy the definitions are checked against (OY_BIN in test.py): the release live runs; its oy pinned by sha256 here.
+  # The Oy the definitions are checked against (OY_BIN in test/test.py): the release live runs; its oy pinned by sha256 here.
   OY_VERSION: v0.10.1
   OY_SHA256: 51188a3fc9cc74f934800b03946580aed5c2210c2acca465f60df3c43165e176
 jobs:
@@ -21,4 +21,4 @@ jobs:
           grep ' oy$' SHA256SUMS | sha256sum -c -
           echo "$OY_SHA256  oy" | sha256sum -c -
           chmod 0755 oy && ./oy --version
-      - run: python3 -m venv /tmp/py && /tmp/py/bin/pip install pillow && OY_BIN=/tmp/oy/oy /tmp/py/bin/python -B test.py
+      - run: python3 -m venv /tmp/py && /tmp/py/bin/pip install pillow && OY_BIN=/tmp/oy/oy /tmp/py/bin/python -B test/test.py

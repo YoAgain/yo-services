@@ -12,7 +12,7 @@ https://ifttt.com/docs/testing), each at another node; connecting as the connect
 a photo; You Yo IFTTT (the realtime call, then IFTTT's poll); reconnect; disconnect from the app; a node down.
 
 Needs OY_DIR (an Oy checkout), OY_BIN (its oy) and YO_BIN, a user systemd; else skipped. "Yo me with photo" fetches IFTTT_PHOTO_URL (a public https JPEG; default one of YoGPT's pictures here, on
-GitHub). `python3 -m pytest test_mesh.py` (about 8 minutes)."""
+GitHub). `python3 -m pytest test/test_mesh.py` (about 8 minutes)."""
 import base64
 import gzip
 import json
@@ -33,7 +33,7 @@ from pathlib import Path
 
 import pytest
 
-HERE = Path(__file__).resolve().parent
+HERE = Path(__file__).resolve().parent.parent
 NEED = ("OY_DIR", "OY_BIN", "YO_BIN")
 OLD = os.environ.get("OLD_EXECUTOR_BIN")
 API_HOST = "api.services.test"

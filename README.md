@@ -51,7 +51,7 @@ remembers (connections, reminders, web calls of a bridge) is shared by the whole
 - The operator's config names each service and its folder; every service starts the same way (`{oy} service-host`,
   `{oy} service-script`). `oy service add ping yo` starts PING everywhere; secrets with
   `oy service secret set ping NAME`, the value on stdin.
-- [test_mesh.py](test_mesh.py) runs PING, YoGPT, IFTTT and a reminder on three nodes with the real `yo`; IFTTT end to
+- [test/test_mesh.py](test/test_mesh.py) runs PING, YoGPT, IFTTT and a reminder on three nodes with the real `yo`; IFTTT end to
   end through the API host, each call as IFTTT's Service API and endpoint tests make it, at another node: connect,
   Yo me, a photo, You Yo IFTTT, reconnect, a node down, disconnect from the app. With `OLD_EXECUTOR_BIN` one node runs
   the executor of before (v0.1.3) beside Oy: a rolling update.
@@ -63,7 +63,7 @@ remembers (connections, reminders, web calls of a bridge) is shared by the whole
 Copy [_template](_template) to `GROUP/NAME/` and rename its files to `NAME.toml` and `NAME.py`: the TOML says what it may
 do, the script does it, `assets/` holds its pictures. A folder named `_…` is never a service (Oy and oy-deploy refuse
 it), so `_template` is never deployed.
-`python3 test.py` checks it (with `OY_BIN`, an `oy`, also as Oy runs it). All fields are required but `external` and `awake`.
+`python3 test/test.py` checks it (with `OY_BIN`, an `oy`, also as Oy runs it). All fields are required but `external` and `awake`.
 
 | | |
 |---|---|

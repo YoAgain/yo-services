@@ -1,4 +1,4 @@
-"""`python3 test.py`: every service, and that this test catches bad ones. (Some need Pillow.)"""
+"""`python3 test/test.py`: every service, and that this test catches bad ones. (Some need Pillow.)"""
 import ast
 import base64
 import concurrent.futures
@@ -19,7 +19,7 @@ import tomllib
 import unittest
 from pathlib import Path
 
-HERE = Path(__file__).resolve().parent
+HERE = Path(__file__).resolve().parent.parent
 SERVICES = [HERE / "_template/_template.py", *sorted(p.with_suffix(".py") for p in HERE.glob("*/*/*.toml"))]
 FIELDS = {"names": list, "about": str, "triggers": list}
 BRIDGE = {"client_id": str, "return_url": str, "help_url": str, "call_urls": list, "key_header": str}
@@ -255,7 +255,7 @@ class Services(unittest.TestCase):
 
     def test_nothing_else_lies_around(self):
         folders = {path.parent for path in SERVICES}
-        services = (f for f in HERE.glob("*/*") if f.is_dir() and not f.parts[-2].startswith("."))
+        services = (f for f in HERE.glob("*/*") if f.is_dir() and not f.parts[-2].startswith(".") and f.name != "__pycache__")
         for folder in [HERE / "_template", *services]:
             with self.subTest(folder.name):
                 self.assertIn(folder, folders)
